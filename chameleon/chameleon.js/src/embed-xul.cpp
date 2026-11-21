@@ -49,6 +49,10 @@ extern "C" void gecko_coarse_clock_start();
 // which the user-interaction observer fires on the first input event. Without
 // these the link leaves them as abort() stubs and the first mouse/key event
 // crashes. Provide failing stubs so RecordPowerMetrics() bails early.
+extern "C" int chameleon_gl_passthrough_enabled() { return g_gl_passthrough; }
+extern "C" int chameleon_coarse_clock_enabled() { return g_coarse_clock; }
+extern "C" void chameleon_coarse_clock_start();
+    chameleon_coarse_clock_start();
 namespace mozilla {
 nsresult GetCpuTimeSinceProcessStartInMs(uint64_t* aResult) {
   *aResult = 0;

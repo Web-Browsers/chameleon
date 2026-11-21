@@ -157,7 +157,6 @@ extern "C" EMSCRIPTEN_KEEPALIVE int xul_init(const char* greDir) {
     printf("xul_init: mounted %s (GRE provider backend) rv=%d\n", greDir, grv);
     fflush(stdout);
   }
-
   // Content build: binDir = the GRE (/gre), no provider. Chrome build: binDir = the
   // APP dir (/gre/browser) so resource:/// points at the Firefox front-end, with a
   // provider supplying NS_GRE_DIR = /gre.
