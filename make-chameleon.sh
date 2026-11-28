@@ -39,7 +39,8 @@ if [ "$pyver" -gt 312 ]; then
   done
 fi
 
-make -C chameleon web
+make build
+make web
 
 read -r -p "do you wanna run it? [Y/n] " response
 
