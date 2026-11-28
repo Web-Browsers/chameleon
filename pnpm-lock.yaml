@@ -8,35 +8,6 @@ importers:
 
   .: {}
 
-  demo/chrome:
-    dependencies:
-      chameleon.js:
-        specifier: workspace:*
-        version: link:../../chameleon.js
-      zstddec:
-        specifier: ^0.2.0
-        version: 0.2.0
-    devDependencies:
-      '@mercuryworkshop/wisp-js':
-        specifier: ^0.4.1
-        version: 0.4.1
-      vite:
-        specifier: ^5.4.0
-        version: 5.4.21(@types/node@26.0.0)
-
-  demo/embed:
-    dependencies:
-      chameleon.js:
-        specifier: workspace:*
-        version: link:../../chameleon.js
-    devDependencies:
-      '@mercuryworkshop/wisp-js':
-        specifier: ^0.4.1
-        version: 0.4.1
-      vite:
-        specifier: ^5.4.0
-        version: 5.4.21(@types/node@26.0.0)
-
   chameleon.js:
     dependencies:
       '@mercuryworkshop/wisp-js':
@@ -55,6 +26,19 @@ importers:
       typescript:
         specifier: ^5.6.0
         version: 5.9.3
+
+  demo/embed:
+    dependencies:
+      chameleon.js:
+        specifier: workspace:*
+        version: link:../../chameleon.js
+    devDependencies:
+      '@mercuryworkshop/wisp-js':
+        specifier: ^0.4.1
+        version: 0.4.1
+      vite:
+        specifier: ^5.4.0
+        version: 5.4.21(@types/node@26.0.0)
 
 packages:
 
