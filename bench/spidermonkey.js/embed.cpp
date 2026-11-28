@@ -1,14 +1,3 @@
-// Minimal SpiderMonkey-only embedder for fast JS->wasm JIT iteration in node.
-// Links libjs_static.a (no libxul/Chameleon). Two roles:
-//   1. octane/bench harness: each bare-path argv is a JS file, eval'd in order.
-//   2. jit-test shell: understands the subset of the js-shell CLI that
-//      jit_test.py emits (-e expr, -f file, -p prologue, --module, etc.) plus the
-//      shell/testing builtins the suite relies on (assertEq, load, evaluate,
-//      quit, gc, gczeal, newGlobal, inIon/inJit, ...). This lets the upstream
-//      jit-test corpus validate the JS->wasm JIT for correctness AND for the
-//      "stay in JIT" goal: the `do { f(); } while (!inIon())` warm-up loops only
-//      terminate once `f` is wasm-JIT-compiled (inIon/inJit are backed by
-//      js::wasm::WasmJitInWasm()).
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -38,14 +27,11 @@
 #include "js/Warnings.h"
 
 namespace js {
-void DisableExtraThreads();  // vm/Runtime.h (non-public): run single-threaded
+void DisableExtraThreads();
 }
 
-// quit([status]) sets these and returns false with NO pending exception, which
-// SpiderMonkey treats as an uncatchable error that unwinds straight to main.
 static bool gQuitting = false;
 static int gExitCode = 0;
-// Directory of the file currently being eval'd, for loadRelativeToScript().
 static std::string gScriptDir;
 
 extern "C" void WJTraceDumpNow();
@@ -71,9 +57,6 @@ static bool PrintImpl(JSContext* cx, unsigned argc, JS::Value* vp) {
   return true;
 }
 
-// readWasm(path) -> ArrayBuffer: read a (possibly huge) file into an ArrayBuffer
-// so tests can decode real modules (e.g. the 247MB chameleon.wasm) without embedding
-// them as JS array literals.
 static bool ReadWasmImpl(JSContext* cx, unsigned argc, JS::Value* vp) {
   JS::CallArgs args = JS::CallArgsFromVp(argc, vp);
   if (args.length() < 1) { JS_ReportErrorASCII(cx, "readWasm: need path"); return false; }
@@ -87,8 +70,6 @@ static bool ReadWasmImpl(JSContext* cx, unsigned argc, JS::Value* vp) {
   long n = ftell(f);
   fseek(f, 0, SEEK_SET);
   if (n < 0) { fclose(f); JS_ReportErrorASCII(cx, "readWasm: ftell failed"); return false; }
-  // Allocate with JS_malloc so the buffer is JS_free-compatible (the ArrayBuffer
-  // takes ownership and frees it with the JS allocator).
   void* buf = JS_malloc(cx, size_t(n) ? size_t(n) : 1);
   if (!buf) { fclose(f); return false; }
   if (fread(buf, 1, size_t(n), f) != size_t(n)) {
@@ -98,7 +79,7 @@ static bool ReadWasmImpl(JSContext* cx, unsigned argc, JS::Value* vp) {
   JS::RootedObject ab(cx, JS::NewArrayBufferWithContents(
                              cx, size_t(n), buf,
                              JS::NewArrayBufferOutOfMemory::CallerMustFreeMemory));
-  if (!ab) { JS_free(cx, buf); return false; }  // ownership transferred on success
+  if (!ab) { JS_free(cx, buf); return false; }
   args.rval().setObject(*ab);
   return true;
 }
@@ -118,7 +99,6 @@ static bool ReportError(JSContext* cx) {
   return false;
 }
 
-// --- shell builtins the jit-test suite needs (mirroring js/src/shell/js.cpp) ---
 
 static bool AssertEq(JSContext* cx, unsigned argc, JS::Value* vp) {
   JS::CallArgs args = JS::CallArgsFromVp(argc, vp);
@@ -175,7 +155,6 @@ static std::string DirOf(const char* path) {
   return slash ? std::string(path, slash - path + 1) : std::string();
 }
 
-// Eval a file, tracking gScriptDir (for loadRelativeToScript) across nesting.
 static bool EvalFileTracked(JSContext* cx, const char* path,
                             JS::MutableHandleValue rval) {
   std::vector<char> buf;
@@ -204,8 +183,6 @@ static bool Load(JSContext* cx, unsigned argc, JS::Value* vp) {
   return true;
 }
 
-// read(path) -> file contents as a string (shell `read`/`snarf` primitive). Used by
-// ubo-bench to load filter-list data. UTF-8 decoded (cosmetic filters carry unicode).
 static bool Read(JSContext* cx, unsigned argc, JS::Value* vp) {
   JS::CallArgs args = JS::CallArgsFromVp(argc, vp);
   if (args.length() < 1) {
@@ -228,8 +205,6 @@ static bool Read(JSContext* cx, unsigned argc, JS::Value* vp) {
   return true;
 }
 
-// loadRelativeToScript(path): load a file resolved against the directory of the
-// script currently executing (the shared jit-test helper-include mechanism).
 static bool LoadRelativeToScript(JSContext* cx, unsigned argc, JS::Value* vp) {
   JS::CallArgs args = JS::CallArgsFromVp(argc, vp);
   for (unsigned i = 0; i < args.length(); i++) {
@@ -245,8 +220,6 @@ static bool LoadRelativeToScript(JSContext* cx, unsigned argc, JS::Value* vp) {
   return true;
 }
 
-// evaluate(code, [opts]) -- supports the common opts: global, fileName,
-// lineNumber, noScriptRval. Enough for the bulk of the corpus.
 static bool Evaluate(JSContext* cx, unsigned argc, JS::Value* vp) {
   JS::CallArgs args = JS::CallArgsFromVp(argc, vp);
   if (args.length() < 1 || !args[0].isString()) {
@@ -297,17 +270,15 @@ static bool Quit(JSContext* cx, unsigned argc, JS::Value* vp) {
     int32_t code = 0;
     if (JS::ToInt32(cx, args[0], &code)) gExitCode = code;
   }
-  return false;  // uncatchable: no pending exception -> unwinds to main
+  return false;
 }
 
-// inIon()/inJit()/inWasmJit(): true while the caller is running wasm-JIT'd code.
 static bool InWasmJit(JSContext* cx, unsigned argc, JS::Value* vp) {
   JS::CallArgs args = JS::CallArgsFromVp(argc, vp);
   args.rval().setBoolean(js::wasm::WasmJitInWasm());
   return true;
 }
 
-// version()/options(): accepted no-op stubs (used by a handful of tests).
 static bool NoopUndef(JSContext* cx, unsigned argc, JS::Value* vp) {
   JS::CallArgs args = JS::CallArgsFromVp(argc, vp);
   args.rval().setUndefined();
@@ -321,11 +292,9 @@ static const JSClass kGlobalClass = {"global", JSCLASS_GLOBAL_FLAGS, &kGlobalOps
 
 static bool NewGlobal(JSContext* cx, unsigned argc, JS::Value* vp);
 
-// Register the shell + testing builtins on `global` (its realm must be current).
-// Shared by the main global and newGlobal()-created globals.
 static bool DefineShellGlobal(JSContext* cx, JS::HandleObject global) {
-  if (!js::DefineTestingFunctions(cx, global, /*fuzzingSafe=*/false,
-                                  /*disableOOMFunctions=*/false))
+  if (!js::DefineTestingFunctions(cx, global,                 false,
+                                                          false))
     return false;
   return JS_DefineFunction(cx, global, "wjTraceDump", WjTraceDump, 0, 0) &&
          JS_DefineFunction(cx, global, "print", PrintImpl, 1, 0) &&
@@ -340,23 +309,16 @@ static bool DefineShellGlobal(JSContext* cx, JS::HandleObject global) {
          JS_DefineFunction(cx, global, "quit", Quit, 0, 0) &&
          JS_DefineFunction(cx, global, "version", NoopUndef, 0, 0) &&
          JS_DefineFunction(cx, global, "options", NoopUndef, 0, 0) &&
-         // Ion-recovery / profiler introspection: accepted as no-ops so the
-         // test bodies' value assertions still run (the Ion-internal recovery
-         // property they check does not apply to the wasm JIT).
          JS_DefineFunction(cx, global, "assertRecoveredOnBailout", NoopUndef, 2, 0) &&
          JS_DefineFunction(cx, global, "enableChameleonProfiling", NoopUndef, 0, 0) &&
          JS_DefineFunction(cx, global, "enableChameleonProfilingWithSlowAssertions", NoopUndef, 0, 0) &&
          JS_DefineFunction(cx, global, "disableChameleonProfiling", NoopUndef, 0, 0) &&
-         // Ion is disabled in this build; back inIon/inJit with the wasm JIT.
          JS_DefineFunction(cx, global, "inIon", InWasmJit, 0, 0) &&
          JS_DefineFunction(cx, global, "inJit", InWasmJit, 0, 0) &&
          JS_DefineFunction(cx, global, "inWasmJit", InWasmJit, 0, 0) &&
          JS_DefineFunction(cx, global, "newGlobal", NewGlobal, 0, 0);
 }
 
-// newGlobal([options]) -- creates a fresh global with standard classes and the
-// shell/testing builtins. Options are accepted but ignored (sufficient for the
-// bulk of the corpus, which only needs an isolated global to eval in).
 static bool NewGlobal(JSContext* cx, unsigned argc, JS::Value* vp) {
   JS::CallArgs args = JS::CallArgsFromVp(argc, vp);
   JS::RealmOptions options;
@@ -408,16 +370,12 @@ int main(int argc, char** argv) {
     fprintf(stderr, "[embed] JS_Init failed\n");
     return 1;
   }
-  js::DisableExtraThreads();  // this standalone build has no -pthread; run single-threaded
+  js::DisableExtraThreads();
   JSContext* cx = JS_NewContext(JS::DefaultHeapMaxBytes);
   if (!cx) { fprintf(stderr, "[embed] NewContext failed errno=%d\n", errno); return 1; }
   if (!JS::InitSelfHostedCode(cx)) { fprintf(stderr, "[embed] InitSelfHostedCode failed\n"); return 1; }
   JS_SetGCParameter(cx, JSGC_MAX_BYTES, 0xffffffff);
   JS_SetNativeStackQuota(cx, 8 * 1024 * 1024);
-  // Diagnostic: disable generational GC (nursery) entirely -> all objects are
-  // tenured and never moved by a minor GC. Used to confirm whether a mid-render
-  // minor GC moving a nursery object held stale in a wasm local is the raytrace
-  // mega correctness bug. Leak the guard so GGC stays disabled for the whole run.
   if (getenv("CHAMELEON_NO_NURSERY")) {
     new JS::AutoDisableGenerationalGC(cx);
     fprintf(stderr, "[embed] generational GC (nursery) DISABLED via CHAMELEON_NO_NURSERY\n");
@@ -456,7 +414,6 @@ int main(int argc, char** argv) {
         "var performance = { now: function(){ return Date.now(); } };\n";
     if (!EvalExpr(cx, shim)) { return 1; }
 
-    // Walk argv as a js-shell-style command line.
     for (int i = 1; i < argc && !gQuitting; i++) {
       const char* a = argv[i];
       bool ok = true;
@@ -465,18 +422,16 @@ int main(int argc, char** argv) {
       } else if ((strcmp(a, "-f") == 0 || strcmp(a, "-p") == 0) && i + 1 < argc) {
         ok = EvalFile(cx, argv[++i]);
       } else if (strcmp(a, "--module") == 0 && i + 1 < argc) {
-        ok = EvalFile(cx, argv[++i]);  // best-effort: eval module as script
+        ok = EvalFile(cx, argv[++i]);
       } else if ((strcmp(a, "--module-load-path") == 0 ||
                   strcmp(a, "--selfhosted-xdr-path") == 0 ||
                   strcmp(a, "--selfhosted-xdr-mode") == 0 ||
                   strcmp(a, "-P") == 0) &&
                  i + 1 < argc) {
-        i++;  // value-taking flag we ignore
+        i++;
       } else if (a[0] == '-') {
-        // Unknown valueless flag (jitflags like --ion-eager, --no-baseline,
-        // --setpref=..., --suppress-minidump): ignore.
       } else {
-        ok = EvalFile(cx, a);  // bare path (test file / octane bench)
+        ok = EvalFile(cx, a);
       }
       if (!ok) { rc = 1; break; }
     }

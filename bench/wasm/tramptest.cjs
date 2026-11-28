@@ -1,9 +1,4 @@
 #!/usr/bin/env node
-// Reproduction matrix for emscripten's addFunction path under the interp.
-// Each case: convertJsFunctionToWasm builds a tiny module re-exporting an
-// imported JS callback as "f"; the wrapper goes into module B's table and is
-// reached via call_indirect (emscripten's invoke_* shape). Some callbacks
-// reenter wasm (call back into B) to mimic libcurl's websocket callbacks.
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
@@ -12,7 +7,6 @@ const { execFileSync } = require("child_process");
 const ROOT = path.resolve(__dirname, "..", "..");
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "tramp-"));
 
-// wabt wat2wasm if present, else binaryen wasm-as (from emsdk).
 const ASM = (() => {
   try { execFileSync("wat2wasm", ["--version"], { stdio: "ignore" });
         return { bin: "wat2wasm", feats: ["--enable-all"] }; }
@@ -20,7 +14,6 @@ const ASM = (() => {
                    feats: ["-all"] }; }
 })();
 
-// emscripten convertJsFunctionToWasm module-build fallback (verbatim).
 function tramp(sig) {
   var typeSection = [1, 0, 1, 96];
   var sigRet = sig.slice(0, 1), sigParam = sig.slice(1);
@@ -34,7 +27,6 @@ function tramp(sig) {
     [2, 7, 1, 1, 101, 1, 102, 0, 0, 7, 5, 1, 1, 102, 0, 0]));
 }
 
-// wasm value-type token per emscripten sig char
 const VTWAT = { i: "i32", j: "i64", f: "f32", d: "f64" };
 function watType(sig) {
   const ret = sig[0], params = sig.slice(1);
@@ -43,9 +35,6 @@ function watType(sig) {
   return { p, r };
 }
 
-// Build module B for a given sig: exported table + trigger() that pushes default
-// args then call_indirects table[0]. Also exports a `helper` B can be reentered
-// through (an exported i32->i32 add-one) so callbacks can call back into wasm.
 function moduleB(sig) {
   const { p, r } = watType(sig);
   const params = sig.slice(1);
@@ -73,10 +62,10 @@ const CASES = [
   { sig: "vii", reenter: false },
   { sig: "viii", reenter: false },
   { sig: "iii", reenter: false },
-  { sig: "ii", reenter: true },   // callback reenters B.helper
+  { sig: "ii", reenter: true },
   { sig: "vi", reenter: true },
-  { sig: "ji", reenter: false },  // i64 return
-  { sig: "vj", reenter: false },  // i64 param
+  { sig: "ji", reenter: false },
+  { sig: "vj", reenter: false },
 ];
 
 let script = "var fails=0;\n";
@@ -85,7 +74,7 @@ for (let ci = 0; ci < CASES.length; ci++) {
   const ta = tramp(sig);
   const wb = moduleB(sig);
   const retsVal = sig[0] !== "v";
-  const retLit = sig[0] === "j" ? "1n" : "1";  // i64 return must be a BigInt
+  const retLit = sig[0] === "j" ? "1n" : "1";
   const cbBody = reenter
     ? `binst.exports.helper(3); ` + (retsVal ? `return ${retLit};` : "")
     : (retsVal ? `return ${retLit};` : "");

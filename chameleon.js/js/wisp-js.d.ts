@@ -1,6 +1,3 @@
-// Ambient types for @mercuryworkshop/wisp-js's client entrypoint (the package
-// ships no .d.ts). Only the surface lib/wisp-net.js drives is declared: the
-// ClientConnection and the per-stream handle its create_stream() returns.
 declare module '@mercuryworkshop/wisp-js/client' {
   export interface ClientStream {
     onopen: () => void;

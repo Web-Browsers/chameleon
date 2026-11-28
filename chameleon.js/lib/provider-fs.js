@@ -1,14 +1,3 @@
-// JS hooks for the provider-backed WasmFS backend (emsdk-patches/provider_backend.h).
-//
-// The C++ ProviderBackend proxies each I/O op to the runtime main thread R via
-// ProxyingQueue::proxySyncWithCtx; these functions run THERE (so no __proxy
-// here) and call the consumer's async FsProvider, then _emscripten_proxy_finish
-// to unblock the calling Chameleon worker. Module.chameleonProviders[mountId] is the
-// mount-relative-wrapped provider, set by index.ts. outErr is a flag (0 ok /
-// nonzero fail); the C++ maps nonzero to -EIO.
-//
-// Naming: keys = C symbol names verbatim (no leading underscore), like the WISP
-// hooks. _provider_record_entry is an exported C function (EXPORTED_FUNCTIONS).
 
 mergeInto(LibraryManager.library, {
   $chameleonProv: (mountId) => (typeof Module !== 'undefined' && Module.chameleonProviders) ? Module.chameleonProviders[mountId] : undefined,
@@ -45,7 +34,6 @@ mergeInto(LibraryManager.library, {
   provider_write: async function (ctx, mountId, pathPtr, dataPtr, len, outErr) {
     let err = 0;
     try {
-      // Copy out of the heap (the provider call is async; the heap may move/grow).
       await chameleonProv(mountId).writeFile(UTF8ToString(pathPtr), HEAPU8.slice(dataPtr, dataPtr + len));
     } catch (e) { err = 1; }
     HEAP32[outErr >> 2] = err;

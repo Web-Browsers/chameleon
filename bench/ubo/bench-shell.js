@@ -1,14 +1,5 @@
-// Runner for the chameleon-wasm SpiderMonkey `js` shell. Run from this directory:
-//
-//     js bench-shell.js                       # easylist.txt, 5 iters
-//     js bench-shell.js easylist.txt 8
-//     js bench-shell.js easylist.txt,easyprivacy.txt,filters.min.txt 5
-//
-// Loads the IIFE bundle (defines globalThis.uboBench), reads a dataset, and
-// times uBlock's static-network-filter compile+load loop. This is the
-// interpreted hot path -- profile/optimize the JIT against it.
 
-load('build/compile-bundle.iife.js');   // -> globalThis.uboBench
+load('build/compile-bundle.iife.js');
 
 function readText(path) {
     if ( typeof os !== 'undefined' && os.file && os.file.readFile ) { return os.file.readFile(path); }

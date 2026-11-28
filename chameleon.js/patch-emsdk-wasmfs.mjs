@@ -1,14 +1,4 @@
 #!/usr/bin/env node
-// Patch a (pinned, repo-local) emsdk's WasmFS so WASMFS=1 builds keep working
-// TCP sockets. Stock WasmFS stubs every socket syscall to -ENOSYS and its poll()
-// never blocks; this installs the WISP socket backend (wisp_socket.h) below the
-// syscall line and rewires syscalls.cpp + file.h to use it. See wisp_socket.h.
-//
-// Idempotent: re-running on an already-patched tree is a no-op. Run by the
-// Makefile `emsdk` target after install/activate.
-//
-// usage: patch-emsdk-wasmfs.mjs [<emscripten-root>]
-//        (defaults to $EMSDK/upstream/emscripten)
 import { readFileSync, writeFileSync, copyFileSync, existsSync, readdirSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -26,15 +16,12 @@ if (!existsSync(WASMFS)) {
   process.exit(1);
 }
 
-// Restore the file from its pristine .orig (created on first patch). This makes
-// the patcher idempotent AND correct when patches are removed/changed: every run
-// starts from the unpatched source and re-applies only the CURRENT edits.
 function edit(file, label, fn) {
   const orig = file + '.wisp-orig';
   if (existsSync(orig)) {
-    copyFileSync(orig, file); // reset to pristine
+    copyFileSync(orig, file);
   } else {
-    copyFileSync(file, orig); // first run: snapshot pristine
+    copyFileSync(file, orig);
   }
   const before = readFileSync(file, 'utf8');
   const after = fn(before);
@@ -49,12 +36,10 @@ function must(haystack, needle, label) {
   }
 }
 
-// --- 1. install the backend headers ---------------------------------------
 copyFileSync(join(HERE, 'emsdk-patches', 'wisp_socket.h'), join(WASMFS, 'wisp_socket.h'));
 copyFileSync(join(HERE, 'emsdk-patches', 'provider_backend.h'), join(WASMFS, 'provider_backend.h'));
 console.log('patch-emsdk-wasmfs: installed wisp_socket.h + provider_backend.h');
 
-// --- 2. file.h: forward-declare wisp::SocketFile + add the asSocket() hook -
 edit(join(WASMFS, 'file.h'), 'file.h asSocket hook', (s) => {
   if (!s.includes('namespace wisp { class SocketFile; }')) {
     must(s, 'class Symlink;', 'file.h forward decls');
@@ -73,7 +58,6 @@ edit(join(WASMFS, 'file.h'), 'file.h asSocket hook', (s) => {
   return s;
 });
 
-// --- 3. syscalls.cpp: include + socket forwarders + blocking poll ---------
 edit(join(WASMFS, 'syscalls.cpp'), 'syscalls.cpp WISP sockets', (s) => {
   if (!s.includes('#include "wisp_socket.h"')) {
     must(s, '#include "wasmfs.h"', 'syscalls.cpp includes');
@@ -85,12 +69,10 @@ edit(join(WASMFS, 'syscalls.cpp'), 'syscalls.cpp WISP sockets', (s) => {
                   '#include "wisp_socket.h"\n#include "provider_backend.h"');
   }
 
-  // Replace each ENOSYS socket stub body with a one-line forwarder. Each stub's
-  // full signature is unique, so these matches are unambiguous.
   const stub = (sig, call) => {
     const from = sig + ' {\n  return -ENOSYS;\n}';
     const to = sig + ' {\n  return ' + call + ';\n}';
-    if (s.includes(to)) return; // already done
+    if (s.includes(to)) return;
     must(s, from, 'socket stub ' + call);
     s = s.replace(from, to);
   };
@@ -113,8 +95,6 @@ edit(join(WASMFS, 'syscalls.cpp'), 'syscalls.cpp WISP sockets', (s) => {
   stub('int __syscall_recvmsg(\n  int sockfd, intptr_t msg, int flags, int dummy, int dummy2, int dummy3)',
        'wasmfs::wisp::do_recvmsg(sockfd, msg, flags)');
 
-  // Replace the whole non-blocking __syscall_poll body with the WISP version
-  // (scan + futex block). select() rides on poll() in musl, so this is enough.
   if (!s.includes('wasmfs::wisp::poll_impl')) {
     const POLL_RE = /int __syscall_poll\(intptr_t fds_, nfds_t nfds, int timeout\) \{[\s\S]*?\n  return nonzero;\n\}/;
     if (!POLL_RE.test(s)) {
@@ -128,13 +108,6 @@ edit(join(WASMFS, 'syscalls.cpp'), 'syscalls.cpp WISP sockets', (s) => {
   return s;
 });
 
-// --- 4. wasmfs.cpp: create /dev/shm (writable) at FS init -----------------
-// Chameleon's IPC shared memory (SharedStringMap string bundles, shared prefs, ...)
-// uses shm_open(), which musl resolves under /dev/shm. The legacy emscripten FS
-// pre-created /dev/shm; WasmFS does not, and its /dev is mode 0555 so it can't be
-// mkdir'd from user code (EACCES) -> shm_open ENOENT -> SharedStringMap's
-// MOZ_RELEASE_ASSERT -> RuntimeError unreachable. Insert /dev/shm here (the C++
-// insertDirectory bypasses the mode check), mirroring how /tmp is created.
 edit(join(WASMFS, 'wasmfs.cpp'), 'wasmfs.cpp /dev/shm', (s) => {
   if (s.includes('insertDirectory("shm"')) return s;
   const anchor = '    lockedDev.mountChild("urandom", SpecialFiles::getURandom());\n  }';
@@ -147,17 +120,6 @@ edit(join(WASMFS, 'wasmfs.cpp'), 'wasmfs.cpp /dev/shm', (s) => {
     '    lockedDev.insertDirectory("shm", S_IRWXUGO);\n  }');
 });
 
-// --- 4b. libpthread.js: synthesize the OFFSCREENCANVASES_TO_PTHREAD decoy -----
-// The build sets -sOFFSCREENCANVASES_TO_PTHREAD=#gldummy so the proxied main()
-// pthread is handed a THROWAWAY canvas (crt1_proxy_main.c passes the -1 token),
-// instead of emscripten's default of auto-transferring the real Module.canvas
-// (#screen). That keeps #screen a normal element on the browser main thread (the
-// GPU compositor needs it there). Stock emscripten requires that decoy to exist as
-// a DOM <canvas> or pthread_create aborts EINVAL -- forcing the embedder to inject a
-// hidden 1x1 <canvas id=gldummy>. Patch the not-found branch to synthesize a
-// standalone OffscreenCanvas instead, so no DOM element is needed. JS libraries are
-// re-processed every link, so no cache to clear. (Note: this is the {{{...}}}-macro
-// source consumed by the JS compiler; the macros match the real path just above it.)
 edit(join(EM, 'src', 'lib', 'libpthread.js'), 'libpthread.js gldummy decoy', (s) => {
   if (s.includes('chameleon-wasm: synthesize a standalone decoy')) return s;
   const anchor =
@@ -190,7 +152,6 @@ edit(join(EM, 'src', 'lib', 'libpthread.js'), 'libpthread.js gldummy decoy', (s)
   return s.replace(anchor, repl);
 });
 
-// --- 5. invalidate the cached libwasmfs so it rebuilds from patched source -
 const cacheLib = join(EM, 'cache', 'sysroot', 'lib', 'wasm32-emscripten');
 let removed = 0;
 if (existsSync(cacheLib)) {

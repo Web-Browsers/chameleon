@@ -1,4 +1,3 @@
-// f64 arithmetic loop (navier/raytrace): unboxed-double arith fast path.
 class Benchmark {
   setup() { this.n = 500000; }
   runIteration() {

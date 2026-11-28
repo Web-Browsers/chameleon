@@ -1,16 +1,7 @@
 #!/usr/bin/env bash
-# FAST JIT iteration loop. Recompiles the standalone JIT modules
-# (firefox/js/src/wasm/WasmJit{Backend,Runtime,Warp}.cpp) + the unified TU holding
-# WasmJS.cpp, re-archives them into libjs_static.a, and relinks the embedder
-# (build.sh) -> build/embed.{js,wasm}. ~65s at -O2.
-#
-#   bash bench/spidermonkey.js/fastjit.sh && node bench/main.ts octane richards
-#
-# -O2 de-optimizes the C++ COMPILER, not the JIT's emitted wasm (behavior identical);
-# it is the production-fair build (see memory: pbl-baseline-must-be-O2).
 set -u
-HERE="$(cd "$(dirname "$0")" && pwd)"            # bench/spidermonkey.js
-ROOT="$(cd "$HERE/../.." && pwd)"                # firefox-wasm repo root
+HERE="$(cd "$(dirname "$0")" && pwd)"
+ROOT="$(cd "$HERE/../.." && pwd)"
 OBJ="$ROOT/obj-js-emscripten"
 SRCDIR="$ROOT/firefox/js/src/wasm"
 WASMOBJ="$OBJ/js/src/wasm"
@@ -18,7 +9,7 @@ LIBJS="$OBJ/js/src/build/libjs_static.a"
 export EMSDK="${EMSDK:-/home/claude/emsdk}"
 export EM_CONFIG="$ROOT/em_config"
 export PATH="$EMSDK/upstream/emscripten:$PATH"
-TU="${WJTU:-Unified_cpp_js_src_wasm4}"   # unified TU containing WasmJS.cpp
+TU="${WJTU:-Unified_cpp_js_src_wasm4}"
 
 CXXFLAGS="-std=gnu++20 -c \
  -I$OBJ/dist/system_wrappers -include $ROOT/firefox/config/gcc_hidden.h \

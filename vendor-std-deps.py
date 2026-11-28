@@ -44,7 +44,6 @@ def version_of(crate_dir):
                   open(ct, encoding="utf-8", errors="ignore").read())
     return m.group(1) if m else None
 
-# [[package]] blocks that come from the crates.io registry (have a checksum).
 txt = open(LOCK).read()
 blocks = re.findall(
     r'\[\[package\]\]\nname = "([^"]+)"\nversion = "([^"]+)"\n'

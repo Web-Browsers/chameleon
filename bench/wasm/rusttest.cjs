@@ -1,15 +1,9 @@
 #!/usr/bin/env node
-// Run a real Rust->wasm module (rusttest.wasm) through the in-process wasm
-// interpreter in the SpiderMonkey embedder and check exported results against
-// values computed here in node.
-//   node embed-js/wasmtests/rusttest.cjs
 const fs = require("fs");
 const path = require("path");
 const { execFileSync } = require("child_process");
 
 const ROOT = path.resolve(__dirname, "..", "..");
-// Build rust/rusttest.rs -> /tmp/rusttest.wasm if absent (needs the wasm32 target:
-// `rustup target add wasm32-unknown-unknown`). Skip cleanly if rustc/target missing.
 const WASM_PATH = "/tmp/rusttest.wasm";
 if (!fs.existsSync(WASM_PATH)) {
   try {
@@ -24,7 +18,6 @@ if (!fs.existsSync(WASM_PATH)) {
 const wasm = fs.readFileSync(WASM_PATH);
 const arr = Array.from(wasm);
 
-// Reference implementations (must match rusttest.rs).
 const u32 = (x) => x >>> 0;
 function sortChecksum(seed, count) {
   const n = Math.min(count, 256);

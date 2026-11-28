@@ -1,4 +1,3 @@
-// charCodeAt + concat + compare: CharCodeAt inline, rope concat, string compare.
 class Benchmark {
   setup() { this.base = 'the quick brown fox jumps over the lazy dog 0123456789'; this.n = 40000; }
   runIteration() {

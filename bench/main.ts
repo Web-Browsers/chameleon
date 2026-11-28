@@ -1,30 +1,4 @@
 #!/usr/bin/env node
-// Unified benchmark/harness runner for the wasm SpiderMonkey embed (bench/spidermonkey.js).
-// Replaces the scattered embed-js/{run,octane-run,jittest-run}.cjs + *-driver.js + the
-// realapp/ubo shell scripts: one entrypoint drives octane, JetStream2, ubo, the real-app
-// (acorn/marked) diff, and raw jit-test passthrough, with JIT/PBL A/B + a bail survey.
-//
-//   node bench/main.ts <suite> [names...] [flags]
-//
-// suites:
-//   octane    [name...]            default set; e.g. `octane richards splay`
-//   jetstream [name...]            default set; e.g. `jetstream cdjs n-body`
-//   ubo                            uBlock filter-compile (needs ROOT/ubo-bench)
-//   realapp   [acorn|marked|all]   parse a real lib, DIFF jit-vs-pbl result
-//   jittest   -- <args...>         forward argv verbatim to the embed (js-shell mode)
-//   list                           list known bench names
-//
-// flags:
-//   --pbl                 run with the JIT disabled (GECKO_NOWASMJIT=1) baseline
-//   --ab                  run BOTH jit + pbl and print the ratio
-//   --bails               capture the per-op "unsupported" bail survey (stderr)
-//   --iters N  --warm N   JetStream/realapp iteration counts (default 30 / 3)
-//   --gczeal N            set GECKO_GCZEAL=N   --nursery-mb N -> GECKO_NURSERY_MB=N
-//   --timeout S           per-run timeout seconds (default 180)
-//   any CHAMELEON_* in the environment is forwarded to the embed's getenv.
-//
-// Run benches CLEAN/SERIAL: every bench runs in its own `node __exec` child (fresh
-// embed instance), so a crash/leak in one cannot perturb another.
 import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import * as fs from 'node:fs';
@@ -47,9 +21,6 @@ const EMSDK = process.env.EMSDK || '/home/claude/emsdk';
 const WASM_DIS = [path.join(EMSDK, 'upstream', 'bin', 'wasm-dis'), 'wasm-dis']
   .find((p) => p === 'wasm-dis' || fs.existsSync(p)) ?? 'wasm-dis';
 
-// ---------------------------------------------------------------------------
-// Child mode: load the embed, run the given JS files in one VM, exit.
-// ---------------------------------------------------------------------------
 if (process.argv[2] === '__exec') {
   const require = createRequire(import.meta.url);
   const createEmbed = require(EMBED);
@@ -70,8 +41,6 @@ if (process.argv[2] === '__exec') {
     process.exit(rc || 0);
   });
 } else if (process.argv[2] === '__jsshell') {
-  // js-shell mode: forward argv VERBATIM (no path resolution) — jit_test.py passes
-  // -e/-f flags, --thread-count, and absolute test paths that embed.cpp parses itself.
   const require = createRequire(import.meta.url);
   const createEmbed = require(EMBED);
   const args = process.argv.slice(3);
@@ -87,9 +56,6 @@ if (process.argv[2] === '__exec') {
   });
 }
 
-// ---------------------------------------------------------------------------
-// Bench tables
-// ---------------------------------------------------------------------------
 const OCT: Record<string, string[]> = {
   richards: ['richards.js'], deltablue: ['deltablue.js'], crypto: ['crypto.js'],
   raytrace: ['raytrace.js'], earley: ['earley-boyer.js'], splay: ['splay.js'],
@@ -102,13 +68,9 @@ const OCT: Record<string, string[]> = {
 const OCT_DEFAULT = ['richards', 'deltablue', 'crypto', 'raytrace', 'earley',
   'splay', 'navier', 'regexp', 'pdfjs', 'gbemu', 'box2d'];
 
-// JetStream bench files are <name>.js in bench/jetstream/.
 const JS_DEFAULT = ['n-body', '3d-raytrace', 'cdjs', 'crypto-aes', 'crypto-sha1',
   'hash-map', 'date-format-tofte'];
 
-// ---------------------------------------------------------------------------
-// Run one embed child; return stdout/stderr/code.
-// ---------------------------------------------------------------------------
 type Run = { out: string; err: string; code: number | null };
 function runEmbed(files: string[], opts: { env?: Record<string, string>; cwd?: string; timeoutS?: number } = {}): Run {
   const env = { ...process.env, ...(opts.env ?? {}) };
@@ -127,7 +89,6 @@ function bailSurvey(err: string): string {
   return top.length ? top.map(([k, v]) => `${k}x${v}`).join(' ') : '-';
 }
 
-// CLI flag parsing -----------------------------------------------------------
 function parseFlags(argv: string[]) {
   const f = { pbl: false, ab: false, bails: false, iters: 30, warm: 3, timeoutS: 180,
     gczeal: '', nurseryMb: '', rest: [] as string[] };
@@ -153,16 +114,12 @@ function baseEnv(f: ReturnType<typeof parseFlags>, pbl: boolean): Record<string,
   return e;
 }
 
-// Write a tiny JS prelude file (JetStream/realapp iteration globals); cached in os.tmpdir.
 function preludeFile(iters: number, warm: number): string {
   const p = path.join(os.tmpdir(), `bench_iters_${iters}_${warm}.js`);
   fs.writeFileSync(p, `globalThis.JS_ITERS=${iters}; globalThis.JS_WARM=${warm};\n`);
   return p;
 }
 
-// ---------------------------------------------------------------------------
-// Suite runners
-// ---------------------------------------------------------------------------
 function octaneFiles(name: string): string[] | null {
   const benches = OCT[name];
   if (!benches) return null;
@@ -257,7 +214,6 @@ function runUbo(f: ReturnType<typeof parseFlags>) {
   const files = [path.join(UBO, 'ubo-run.js')];
   console.log('# ubo (total ms, lower=better)' + (f.ab ? '  [pbl/jit ratio]' : f.pbl ? '  [PBL]' : '  [JIT]'));
   const doRun = (pbl: boolean) => {
-    // ubo-run.js load()/read() the bundle + filter lists relative to bench/ubo.
     const r = runEmbed(files, { env: baseEnv(f, pbl), cwd: UBO, timeoutS: Math.max(f.timeoutS, 300) });
     const ms = grab(r.out, /UBOTOTALMS=([\d.]+)/);
     const correct = /net 64250/.test(r.out);
@@ -300,9 +256,6 @@ function runRealapp(which: string, f: ReturnType<typeof parseFlags>) {
   }
 }
 
-// In-process wasm interpreter (GECKO_WASM_INTERP) test suite. Each bench/wasm/*.cjs is a
-// standalone node harness that builds wasm (wat2wasm/wasm-as, emcc, rustc) and runs it
-// through the embed; it self-reports and exits nonzero on failure.
 function runWasm(names: string[], f: ReturnType<typeof parseFlags>) {
   const all = ['difftest', 'atomictest', 'tramptest', 'emtest', 'rusttest'];
   const list = names.length ? names : all;
@@ -326,11 +279,6 @@ function runWasm(names: string[], f: ReturnType<typeof parseFlags>) {
 
 const JITTEST = path.join(BENCH, 'jittest');
 function runJittest(rest: string[], f: ReturnType<typeof parseFlags>) {
-  // Run SpiderMonkey's own jit-test suite against the wasm embed: jit_test.py drives
-  // bench/jittest/jsshell (-> node main.ts __jsshell ...). Validates BOTH correctness
-  // (expected pass/throw) AND stay-in-JIT (`do{f()}while(!inWasmJit())` warmups only
-  // finish once f is wasm-JIT-compiled). Pass test filters as names (e.g. `arguments`,
-  // `ion/dce`); none = the whole suite (slow). Honors WJ_TIMEOUT / WJ_JOBS, CHAMELEON_* env.
   const py = path.join(ROOT, 'firefox', 'js', 'src', 'jit-test', 'jit_test.py');
   if (!fs.existsSync(py)) { console.error('jit_test.py not found at ' + py); process.exit(2); }
   const args = [py, '-t', process.env.WJ_TIMEOUT ?? '40', '-j', process.env.WJ_JOBS ?? '8',
@@ -344,19 +292,13 @@ function runJittest(rest: string[], f: ReturnType<typeof parseFlags>) {
 
 const pad = (s: string) => (s + ' ').padEnd(16, '.') + ' ';
 
-// ---------------------------------------------------------------------------
-// Disassembler: dump the wasm the JIT emitted for ONE function and show its WAT.
-// GECKO_WJ_WASMDUMP=<line> writes /tmp/wbjit_<line>.wasm at compile time (no
-// runtime perturbation); wasm-dis turns it into WAT. The function must get hot
-// (call-count trigger), so the driven JS must call it many times.
-// ---------------------------------------------------------------------------
 function findFnLine(src: string, name: string): number {
   const lines = src.split('\n');
   const pats = [
     new RegExp(`\\bfunction\\s+${name}\\b`),
     new RegExp(`\\b${name}\\s*[:=]\\s*function\\b`),
-    new RegExp(`\\b${name}\\s*\\([^)]*\\)\\s*\\{`),     // method / shorthand
-    new RegExp(`\\b${name}\\s*=\\s*\\(?[^)]*\\)?\\s*=>`), // arrow
+    new RegExp(`\\b${name}\\s*\\([^)]*\\)\\s*\\{`),
+    new RegExp(`\\b${name}\\s*=\\s*\\(?[^)]*\\)?\\s*=>`),
   ];
   for (let i = 0; i < lines.length; i++) for (const p of pats) if (p.test(lines[i])) return i + 1;
   return -1;
@@ -365,7 +307,6 @@ function watDis(wasmPath: string): string {
   const r = spawnSync(WASM_DIS, [wasmPath], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
   return r.stdout ?? '';
 }
-// Run jsFile so the fn at `line` JIT-compiles, return its WAT ('' if it never compiled).
 function dumpFnWat(jsFile: string, line: number, env: Record<string, string> = {}, timeoutS = 120): { wat: string; out: string } {
   const out = `/tmp/wbjit_${line}.wasm`;
   try { fs.rmSync(out, { force: true }); } catch {}
@@ -381,7 +322,7 @@ function runDisas(rest: string[], f: ReturnType<typeof parseFlags>) {
   const fnIdx = rest.indexOf('--fn'); const lineIdx = rest.indexOf('--line'); const grepIdx = rest.indexOf('--grep');
   let line = lineIdx >= 0 ? +rest[lineIdx + 1] : -1;
   if (line < 0 && fnIdx >= 0) { line = findFnLine(src, rest[fnIdx + 1]); if (line < 0) { console.error(`fn '${rest[fnIdx + 1]}' not found in ${jsFile}`); process.exit(2); } }
-  if (line < 0) line = 1; // dump-all fallback
+  if (line < 0) line = 1;
   const { wat, out } = dumpFnWat(abs, line, baseEnv(f, f.pbl), f.timeoutS);
   if (!wat) { console.error(`no wasm dumped for line ${line} (fn never compiled? bailed? not hot enough?)\n--- embed output tail ---\n${out.split('\n').slice(-12).join('\n')}`); process.exit(1); }
   const grep = grepIdx >= 0 ? new RegExp(rest[grepIdx + 1]) : null;
@@ -390,15 +331,6 @@ function runDisas(rest: string[], f: ReturnType<typeof parseFlags>) {
   console.log((grep ? lines.filter((l) => grep.test(l)) : lines).join('\n'));
 }
 
-// ---------------------------------------------------------------------------
-// Codegen tests (FileCheck-style). Each bench/disas/<name>.js has leading
-// directives + a body that drives one function hot:
-//   // FN: <name>                 the function to disassemble (required)
-//   // CHECK: <regex>             WAT must contain (in order)
-//   // CHECK-NOT: <regex>         WAT must NOT contain
-//   // CHECK-COUNT-<N>: <regex>   exactly N matches
-//   // CHECK-COMPILES            assert the fn compiled at all
-// ---------------------------------------------------------------------------
 function runDisasTest(names: string[], f: ReturnType<typeof parseFlags>) {
   const all = fs.existsSync(DISAS) ? fs.readdirSync(DISAS).filter((x) => x.endsWith('.js')).map((x) => x.slice(0, -3)).sort() : [];
   const list = names.length ? names : all;
@@ -460,6 +392,4 @@ function main() {
   }
 }
 
-// Entry dispatch runs last so the const bench-tables above are initialized first
-// (function decls hoist; const/let stay in the temporal dead zone until evaluated).
 if (process.argv[2] !== '__exec' && process.argv[2] !== '__jsshell') main();

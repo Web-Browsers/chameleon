@@ -1,23 +1,4 @@
-// Web Audio output bridge for the wasm cubeb backend (firefox cubeb_wasmaudio.c).
-//
-// The cubeb backend pulls PCM on a fill thread into a lock-free SPSC ring in the
-// shared wasm heap; this library hands that ring's SharedArrayBuffer to a host
-// AudioWorklet that drains it into a Web Audio AudioContext. AudioContext only
-// exists on the page main thread, so the emaudio_* entry points run __proxy:'sync'
-// (the cubeb backend calls them from Chameleon worker threads). Output only.
-//
-// Ring layout (must match cubeb_wasmaudio.c struct em_ring): int32 write, int32
-// read (absolute frame counters, uint32 modular), then float data[cap*channels].
-// cap is a power of two so the index wraps cleanly.
-//
-// NOTE: the AudioWorklet processor source is built as a STRING *inside* the
-// function bodies. An emscripten library `$var` whose value is a string is emitted
-// as CODE (not a string literal), which would evaluate `class ... extends
-// AudioWorkletProcessor` at module load and throw ReferenceError.
 mergeInto(LibraryManager.library, {
-  // Create (lazily) the AudioContext + worklet and return its sample rate, which
-  // the backend advertises as cubeb's preferred rate (so Chameleon resamples content
-  // to it and no resampling is needed here). Returns 0 if Web Audio is absent.
   emaudio_get_rate__proxy: 'sync',
   emaudio_get_rate: function () {
     try {
@@ -74,7 +55,6 @@ mergeInto(LibraryManager.library, {
         }).catch(function (e) {
           console.error('[emaudio] worklet addModule failed:', e && e.message ? e.message : e);
         });
-        // Autoplay policy: an AudioContext stays suspended until a user gesture.
         var resume = function () { if (A.ctx && A.ctx.state !== 'running') A.ctx.resume(); };
         ['pointerdown', 'keydown', 'touchstart'].forEach(function (ev) {
           addEventListener(ev, resume, { capture: true });
@@ -87,7 +67,6 @@ mergeInto(LibraryManager.library, {
     }
   },
 
-  // Point the worklet at the ring (shared wasm memory + offsets) and start it.
   emaudio_start__proxy: 'sync',
   emaudio_start: function (ring, capFrames, channels, rate) {
     try {
@@ -96,7 +75,7 @@ mergeInto(LibraryManager.library, {
       var msg = { sab: wasmMemory.buffer, ring: ring, cap: capFrames, channels: channels };
       A.pending = msg;
       if (A.ready && A.node) A.node.port.postMessage(msg);
-      if (A.ctx.state !== 'running') A.ctx.resume(); // best-effort; real start needs a gesture
+      if (A.ctx.state !== 'running') A.ctx.resume();
       return 0;
     } catch (e) {
       console.error('[emaudio] start failed:', e && e.message ? e.message : e);

@@ -1,4 +1,3 @@
-// Tight int32 arithmetic incl. overflow-prone mul: fallible Add/Mul i64 guards.
 class Benchmark {
   setup() { this.n = 1000000; }
   runIteration() {

@@ -1,4 +1,3 @@
-// Dense element load/store + growth: StoreElementHole, bounds, dense fast path.
 class Benchmark {
   setup() { this.n = 4000; }
   runIteration() {

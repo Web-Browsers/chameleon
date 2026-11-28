@@ -1,9 +1,4 @@
 #!/usr/bin/env node
-// Atomics correctness for the in-process interpreter. Defines a shared memory +
-// the full atomic opcode set (load/store/rmw/cmpxchg/fence, i32+i64+subwidths)
-// and checks results against a JS reference. Single-threaded: validates opcode
-// semantics + decode; cross-thread behaviour is exercised by the nested test.
-//   node embed-js/wasmtests/atomictest.cjs
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
@@ -32,7 +27,6 @@ const wat = `(module
   (func (export "add8u") (param i32 i32) (result i32) local.get 0 local.get 1 i32.atomic.rmw8.add_u)
   (func (export "fence") atomic.fence))`;
 fs.writeFileSync(path.join(TMP, "a.wat"), wat);
-// wabt wat2wasm if present, else binaryen wasm-as (from emsdk); both need threads on.
 const ASM = (() => {
   try { execFileSync("wat2wasm", ["--version"], { stdio: "ignore" });
         return { bin: "wat2wasm", feats: ["--enable-threads"] }; }

@@ -1,8 +1,4 @@
-// Input injection (synthesized mouse/keyboard/wheel) + clipboard priming. Split
-// from embed-xul.cpp. See embed-xul.h.
 #include "embed-xul.h"
-// Synthesize a mouse event (evType: 0 move, 1 down, 2 up) at CSS px (x,y) and
-// dispatch it through the full event path (hit-testing, focus, click synthesis).
 void do_mouse(int evType, int x, int y, int button, int clickCount,
                      int buttons, int modifiers) {
   using namespace mozilla;
@@ -14,11 +10,6 @@ void do_mouse(int evType, int x, int y, int button, int clickCount,
   nsIWidget* widget = nsContentUtils::GetWidget(ps, &offset);
   if (!widget || !pc) return;
 
-  // Outside-click rollup: native widgets roll popups up when you click off them
-  // (the widget's rollup listener); the headless widget never delivers that, so do
-  // it here. On a mousedown outside every open popup, roll them all up and consume
-  // the click so it doesn't also fall through to content -- matching native menu
-  // behavior. Clicks inside a popup fall through (menu item activation).
   if (evType == 1) {
     if (nsXULPopupManager* pm = nsXULPopupManager::GetInstance()) {
       nsTArray<nsMenuPopupFrame*> popups;
@@ -35,9 +26,9 @@ void do_mouse(int evType, int x, int y, int button, int clickCount,
         }
         if (!inside) {
           nsIRollupListener::RollupOptions opts;
-          opts.mCount = 0;  // close all open popups
+          opts.mCount = 0;
           pm->Rollup(opts, nullptr);
-          return;  // consume the dismissing click
+          return;
         }
       }
     }
@@ -45,9 +36,6 @@ void do_mouse(int evType, int x, int y, int button, int clickCount,
 
   LayoutDeviceIntPoint ref =
       nsContentUtils::ToWidgetPoint(CSSPoint(x, y), offset, pc);
-  // evType: 0=mousemove 1=mousedown 2=mouseup 3=contextmenu. A synthesized right
-  // mousedown/up doesn't generate eContextMenu in this headless build, so the JS
-  // side sends an explicit contextmenu event (button 2) to open context menus.
   const char* typeStr =
       evType == 1 ? "mousedown"
                   : (evType == 2 ? "mouseup"
@@ -58,20 +46,16 @@ void do_mouse(int evType, int x, int y, int button, int clickCount,
   dom::SynthesizeMouseEventData data;
   data.mButton = button;
   data.mModifiers = modifiers;
-  data.mInputSource = 1;  // MouseEvent.MOZ_SOURCE_MOUSE
+  data.mInputSource = 1;
   if (buttons >= 0) data.mButtons.Construct(buttons);
   if (clickCount > 0) data.mClickCount.Construct(clickCount);
-  dom::SynthesizeMouseEventOptions options;  // defaults are fine
+  dom::SynthesizeMouseEventOptions options;
   dom::Optional<OwningNonNull<dom::VoidFunction>> noCallback;
 
   auto rv = nsContentUtils::SynthesizeMouseEvent(ps, widget, type, ref, data,
                                                  options, noCallback);
   (void)rv;
 
-  // Capture the cursor the content specifies under the pointer so the host page
-  // can mirror it (cursor: pointer over links, text over inputs, resize handles,
-  // etc.). This is what EventStateManager::UpdateCursor feeds the widget; we read
-  // it back from the frame since the windowless widget's SetCursor is a no-op.
   if (g_cmd) {
     int32_t a = AppUnitsPerCSSPixel();
     nsPoint rootPt(x * a, y * a);
@@ -87,8 +71,6 @@ void do_mouse(int evType, int x, int y, int button, int clickCount,
   }
 }
 
-// Synthesize a wheel (scroll) event at CSS px (x,y) with pixel deltas, mirroring
-// the tested EventUtils.synthesizeWheel path.
 void do_wheel(int x, int y, double dx, double dy, int modifiers) {
   using namespace mozilla;
   if (!g_docShell) return;
@@ -107,15 +89,11 @@ void do_wheel(int x, int y, double dx, double dy, int modifiers) {
   ev.mDeltaX = dx;
   ev.mDeltaY = dy;
   ev.mDeltaZ = 0.0;
-  ev.mDeltaMode = 0;  // WheelEvent.DOM_DELTA_PIXEL
+  ev.mDeltaMode = 0;
   ev.mLineOrPageDeltaX = dx > 0 ? (int32_t)std::floor(dx) : (int32_t)std::ceil(dx);
   ev.mLineOrPageDeltaY = dy > 0 ? (int32_t)std::floor(dy) : (int32_t)std::ceil(dy);
   ev.mRefPoint = nsContentUtils::ToWidgetPoint(CSSPoint(x, y), offset, pc);
 
-  // With APZ enabled (GPU mode), route the wheel through the APZ input bridge so the
-  // scroll is handled ASYNCHRONOUSLY on the compositor (async scroll transform sampled
-  // per composite) instead of a synchronous main-thread display-list rebuild. APZ owns
-  // applying the scroll, so do NOT also scroll the root frame ourselves.
   static bool s_apzLogged = false;
   if (!s_apzLogged) {
     s_apzLogged = true;
@@ -134,11 +112,6 @@ void do_wheel(int x, int y, double dx, double dy, int modifiers) {
     return;
   }
 
-  // Non-APZ (software) path: the dispatched wheel event is "consumed" by the event
-  // manager (eConsumeNoDefault) but the scroll isn't applied. If the position didn't
-  // move and content didn't preventDefault (e.g. a custom scroller / map), apply the
-  // scroll to the root scroll frame ourselves. Use Smooth mode so the GPU compositor
-  // animates it over refresh-driver ticks.
   widget->DispatchEvent(&ev);
   if (sf && sf->GetScrollPosition() == before && !ev.DefaultPrevented()) {
     sf->ScrollToCSSPixels(
@@ -147,7 +120,6 @@ void do_wheel(int x, int y, double dx, double dy, int modifiers) {
   }
 }
 
-// Build + dispatch one keyboard event of the given message through the widget.
 static void dispatch_key(nsIWidget* widget, mozilla::EventMessage msg,
                          const nsAString& key, int keyCode, int charCode,
                          int modifiers) {
@@ -159,8 +131,6 @@ static void dispatch_key(nsIWidget* widget, mozilla::EventMessage msg,
   ev.mCodeNameIndex = CODE_NAME_INDEX_UNKNOWN;
   ev.mModifiers = nsContentUtils::GetWidgetModifiers(modifiers);
   if (msg == eKeyPress && charCode) {
-    // Printable keypress: mCharCode gates text insertion (IsInputtingText),
-    // mKeyValue carries the inserted string; DOM keyCode is 0 for printables.
     ev.mCharCode = charCode;
     ev.mKeyCode = 0;
   } else {
@@ -173,9 +143,6 @@ static void dispatch_key(nsIWidget* widget, mozilla::EventMessage msg,
   widget->DispatchEvent(&ev);
 }
 
-// Synthesize a keyboard event (evType: 0 keydown, 1 keyup). On keydown, also
-// dispatch a keypress for non-modifier keys (matching DOM ordering), which is
-// what drives text insertion + editor commands.
 void do_key(int evType, const char* keyUtf8, int keyCode, int charCode,
                    int modifiers) {
   using namespace mozilla;
@@ -200,11 +167,6 @@ void do_key(int evType, const char* keyUtf8, int keyCode, int charCode,
   }
 }
 
-// Store UTF-8 text on the global clipboard via the normal nsIClipboard path (the
-// headless clipboard). Used to prime the clipboard from the system clipboard
-// (navigator.clipboard) just before a native paste; see OP 9 / pasteThenKey in the
-// JS loader. HeadlessClipboard::SetNativeClipboardData also mirrors back out to
-// navigator.clipboard, which for a paste is the same text -- harmless.
 bool set_clipboard_text(const char* utf8) {
   using namespace mozilla;
   if (!utf8) return false;

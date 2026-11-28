@@ -1,11 +1,4 @@
 #!/usr/bin/env node
-// Differential test harness for the in-process wasm interpreter.
-// Compiles a set of .wat modules with wat2wasm, embeds them in a generated
-// in-engine test script, runs it under the SpiderMonkey embedder both with
-// GECKO_WASM_INTERP=1 (interpreter) and without (host passthrough), and
-// compares the results + checks them against expected values.
-//
-//   node embed-js/wasmtests/difftest.cjs
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
@@ -14,10 +7,6 @@ const { execFileSync } = require("child_process");
 const ROOT = path.resolve(__dirname, "..", "..");
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "wasmtest-"));
 
-// Prefer wabt's wat2wasm; fall back to binaryen's wasm-as (same `in.wat -o out.wasm`
-// CLI), which ships with the emsdk. Enable all post-MVP features either way so the
-// tests can use bulk-memory / sign-ext / threads / simd (-all for binaryen, the
-// --enable-* set for wabt).
 const ASM = (() => {
   try { execFileSync("wat2wasm", ["--version"], { stdio: "ignore" });
         return { bin: "wat2wasm", feats: ["--enable-all"] }; }
@@ -32,15 +21,13 @@ function wat2wasm(name, wat) {
   return Array.from(fs.readFileSync(wasmPath));
 }
 
-// Each test: { name, wat, run } where run is in-engine JS source (string) using
-// `bytes` (the module) and `print` to emit one line "name=<value>".
 const TESTS = [];
 function T(name, wat, runBody) { TESTS.push({ name, wat, runBody }); }
 
 T("arith", `(module (func (export "f") (param i32 i32) (result i32)
   local.get 0 local.get 1 i32.add local.get 0 i32.mul))`,
   `var i=new WebAssembly.Instance(new WebAssembly.Module(bytes),{});
-   print("arith="+i.exports.f(7,3));`); // (7+3)*7=70
+   print("arith="+i.exports.f(7,3));`);
 
 T("loop_sum", `(module (func (export "f") (param i32) (result i32)
   (local i32 i32)
@@ -52,7 +39,7 @@ T("loop_sum", `(module (func (export "f") (param i32) (result i32)
     (br $l)))
   (local.get 1)))`,
   `var i=new WebAssembly.Instance(new WebAssembly.Module(bytes),{});
-   print("loop_sum="+i.exports.f(100));`); // 5050
+   print("loop_sum="+i.exports.f(100));`);
 
 T("fib", `(module (func $fib (export "f") (param i32) (result i32)
   (if (result i32) (i32.lt_s (local.get 0) (i32.const 2))
@@ -60,7 +47,7 @@ T("fib", `(module (func $fib (export "f") (param i32) (result i32)
     (else (i32.add (call $fib (i32.sub (local.get 0)(i32.const 1)))
                    (call $fib (i32.sub (local.get 0)(i32.const 2))))))))`,
   `var i=new WebAssembly.Instance(new WebAssembly.Module(bytes),{});
-   print("fib="+i.exports.f(20));`); // 6765
+   print("fib="+i.exports.f(20));`);
 
 T("brtable", `(module (func (export "f") (param i32) (result i32)
   (block $d (block $c (block $b (block $a
@@ -69,7 +56,6 @@ T("brtable", `(module (func (export "f") (param i32) (result i32)
     (return (i32.const 30))) (i32.const 99)))`,
   `var i=new WebAssembly.Instance(new WebAssembly.Module(bytes),{});
    print("brtable="+[i.exports.f(0),i.exports.f(1),i.exports.f(2),i.exports.f(5)].join(","));`);
-   // 10,20,30,99
 
 T("mem", `(module (memory (export "mem") 1)
   (func (export "store") (param i32 i32) (local.get 0)(local.get 1)(i32.store))
@@ -81,31 +67,30 @@ T("mem", `(module (memory (export "mem") 1)
    var u=new Uint32Array(i.exports.mem.buffer); var before=u[4];
    var g=i.exports.grow(2);
    print("mem="+i.exports.load(16)+","+before+",grow="+g+",size="+i.exports.size());`);
-   // load=-559038737, u[4]=3735928559, grow=1, size=3
 
 T("i64", `(module (func (export "f") (param i64 i64) (result i64)
   (i64.add (i64.mul (local.get 0)(local.get 1)) (i64.const 1))))`,
   `var i=new WebAssembly.Instance(new WebAssembly.Module(bytes),{});
-   print("i64="+i.exports.f(1000000000000n, 7n));`); // 7000000000001n
+   print("i64="+i.exports.f(1000000000000n, 7n));`);
 
 T("float", `(module (func (export "f") (param f64) (result f64)
   (f64.sqrt (f64.add (local.get 0) (f64.const 0.0))))
   (func (export "g") (param f32) (result i32) (i32.trunc_f32_s (local.get 0))))`,
   `var i=new WebAssembly.Instance(new WebAssembly.Module(bytes),{});
-   print("float="+i.exports.f(144)+","+i.exports.g(3.9));`); // 12, 3
+   print("float="+i.exports.f(144)+","+i.exports.g(3.9));`);
 
 T("import", `(module (import "env" "add" (func $add (param i32 i32)(result i32)))
   (func (export "f") (param i32)(result i32)
     (call $add (local.get 0)(i32.const 100))))`,
   `var i=new WebAssembly.Instance(new WebAssembly.Module(bytes),{env:{add:(a,b)=>a+b}});
-   print("import="+i.exports.f(23));`); // 123
+   print("import="+i.exports.f(23));`);
 
 T("global", `(module (global $g (mut i32) (i32.const 5))
   (func (export "f") (param i32)(result i32)
     (global.set $g (i32.add (global.get $g) (local.get 0)))
     (global.get $g)))`,
   `var i=new WebAssembly.Instance(new WebAssembly.Module(bytes),{});
-   print("global="+i.exports.f(10)+","+i.exports.f(10));`); // 15,25
+   print("global="+i.exports.f(10)+","+i.exports.f(10));`);
 
 T("callind", `(module (type $t (func (param i32)(result i32)))
   (table 2 funcref) (elem (i32.const 0) $a $b)
@@ -114,7 +99,7 @@ T("callind", `(module (type $t (func (param i32)(result i32)))
   (func (export "f") (param i32 i32)(result i32)
     (call_indirect (type $t) (local.get 0) (local.get 1))))`,
   `var i=new WebAssembly.Instance(new WebAssembly.Module(bytes),{});
-   print("callind="+i.exports.f(10,0)+","+i.exports.f(10,1));`); // 11,20
+   print("callind="+i.exports.f(10,0)+","+i.exports.f(10,1));`);
 
 T("bulk", `(module (memory (export "mem") 1)
   (data (i32.const 0) "\\01\\02\\03\\04")
@@ -124,18 +109,17 @@ T("bulk", `(module (memory (export "mem") 1)
     (i32.load (i32.const 8))))`,
   `var i=new WebAssembly.Instance(new WebAssembly.Module(bytes),{});
    var b=new Uint8Array(i.exports.mem.buffer);
-   print("bulk="+i.exports.f()+","+b[10]+","+b[101]);`); // 0x04030201=67305985,3,171
+   print("bulk="+i.exports.f()+","+b[10]+","+b[101]);`);
 
 T("signext", `(module (func (export "f") (param i32)(result i32)
   (i32.extend8_s (local.get 0))))`,
   `var i=new WebAssembly.Instance(new WebAssembly.Module(bytes),{});
-   print("signext="+i.exports.f(0xFF));`); // -1
+   print("signext="+i.exports.f(0xFF));`);
 
 T("truncsat", `(module (func (export "f") (param f64)(result i32)
   (i32.trunc_sat_f64_s (local.get 0))))`,
   `var i=new WebAssembly.Instance(new WebAssembly.Module(bytes),{});
    print("truncsat="+i.exports.f(1e30)+","+i.exports.f(-1e30)+","+i.exports.f(NaN));`);
-   // 2147483647,-2147483648,0
 
 T("fmath", `(module (func (export "f") (param f64)(result f64)
   (f64.add (f64.add (f64.ceil (local.get 0)) (f64.floor (local.get 0)))
@@ -143,7 +127,7 @@ T("fmath", `(module (func (export "f") (param f64)(result f64)
       (f64.add (f64.min (local.get 0)(f64.const 2.5))
                (f64.max (local.get 0)(f64.const 2.5)))))))`,
   `var i=new WebAssembly.Instance(new WebAssembly.Module(bytes),{});
-   print("fmath="+i.exports.f(3.5));`); // 4+3+4+2.5+3.5=17
+   print("fmath="+i.exports.f(3.5));`);
 
 T("conv", `(module (func (export "a")(param f64)(result i32)(i32.trunc_f64_u (local.get 0)))
   (func (export "b")(param i32)(result i64)(i64.extend_i32_u (local.get 0)))
@@ -151,7 +135,6 @@ T("conv", `(module (func (export "a")(param f64)(result i32)(i32.trunc_f64_u (lo
   (func (export "d")(param i32)(result f32)(f32.convert_i32_u (local.get 0))))`,
   `var i=new WebAssembly.Instance(new WebAssembly.Module(bytes),{});
    print("conv="+i.exports.a(3000000000)+","+i.exports.b(-1)+","+i.exports.c(0.5)+","+i.exports.d(-1));`);
-   // 3000000000, 4294967295n, 0.5, 4294967296
 
 T("divrem", `(module
   (func (export "a")(param i32 i32)(result i32)(i32.div_s (local.get 0)(local.get 1)))
@@ -160,24 +143,22 @@ T("divrem", `(module
   `var i=new WebAssembly.Instance(new WebAssembly.Module(bytes),{});
    var dz=""; try{i.exports.a(1,0);}catch(e){dz=e.constructor.name;}
    print("divrem="+i.exports.a(-7,2)+","+i.exports.b(-7,2)+","+i.exports.c(-2,2)+","+dz);`);
-   // -3,-1,2147483647,RuntimeError
 
 T("select", `(module (func (export "f")(param i32 i32 i32)(result i32)
   (select (local.get 0)(local.get 1)(local.get 2))))`,
   `var i=new WebAssembly.Instance(new WebAssembly.Module(bytes),{});
-   print("select="+i.exports.f(11,22,1)+","+i.exports.f(11,22,0));`); // 11,22
+   print("select="+i.exports.f(11,22,1)+","+i.exports.f(11,22,0));`);
 
 T("trap", `(module (memory 1)(func (export "f")(param i32)(result i32)(i32.load (local.get 0))))`,
   `var i=new WebAssembly.Instance(new WebAssembly.Module(bytes),{});
    var t=""; try{i.exports.f(1000000);}catch(e){t=e.constructor.name;}
-   print("trap="+t);`); // RuntimeError (OOB)
+   print("trap="+t);`);
 
 T("unreachable", `(module (func (export "f")(result i32)(unreachable)))`,
   `var i=new WebAssembly.Instance(new WebAssembly.Module(bytes),{});
    var t=""; try{i.exports.f();}catch(e){t=e.constructor.name+":"+e.message;}
-   print("unreachable="+t);`); // RuntimeError:unreachable executed
+   print("unreachable="+t);`);
 
-// Build the in-engine test script.
 let script = "";
 for (const t of TESTS) {
   const arr = wat2wasm(t.name, t.wat);
@@ -194,7 +175,7 @@ function runMode(interp) {
     out = execFileSync("node", [path.join(ROOT, "bench", "main.ts"), "__exec", scriptPath],
       { env, encoding: "utf8" });
   } catch (e) {
-    out = (e.stdout || "").toString();  // capture partial output (passthrough aborts)
+    out = (e.stdout || "").toString();
   }
   const map = {};
   for (const line of out.split("\n")) {

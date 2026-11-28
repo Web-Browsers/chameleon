@@ -1,4 +1,3 @@
-// Polymorphic property access over 4 shapes: GuardShapeList / shape-hybrid IC.
 class Benchmark {
   setup() {
     this.objs = [{ kind: 0, v: 1 }, { kind: 1, w: 2, v: 3 },

@@ -1,4 +1,3 @@
-// Monomorphic property read+write: LoadFixedSlot / StoreFixedSlot / AddSlot IC.
 class Benchmark {
   setup() { this.n = 200000; }
   runIteration() {

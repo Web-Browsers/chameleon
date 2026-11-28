@@ -1,9 +1,4 @@
 #!/usr/bin/env node
-// Compile a real C program with emscripten (the same toolchain SQLite WASM uses)
-// and run it through the in-process wasm interpreter. Exercises real emscripten
-// codegen: malloc/dlmalloc, call_indirect (function pointers), stack memory, the
-// emscripten_resize_heap import callback, and __wasm_call_ctors.
-//   node embed-js/wasmtests/emtest.cjs
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
@@ -36,7 +31,6 @@ execFileSync(EMCC, [path.join(TMP, "t.c"), "-O2", "-sEXPORTED_FUNCTIONS=_compute
   { env: Object.assign({}, process.env, { EMSDK }) });
 const wasm = fs.readFileSync(path.join(TMP, "t.wasm"));
 
-// node reference of compute().
 const u32 = (x) => x >>> 0;
 function compute(n) {
   const a = [];

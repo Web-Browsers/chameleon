@@ -1,5 +1,3 @@
-// Math.sin/cos/sqrt/exp/log loop: MMathFunction (currently a JIT bail -> PBL;
-// a probe for the MathFunction helper landing).
 class Benchmark {
   setup() { this.n = 200000; }
   runIteration() {

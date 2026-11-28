@@ -1,8 +1,3 @@
-// Microbench driver. Loaded AFTER a microbenches/<name>.js that defines
-// `class Benchmark { setup?(); runIteration(); result() }`. Warms, times N
-// runIteration() calls, prints perIter + JSSCORE (perf) and MICROSUM=<result()>
-// so bench/main.ts can DIFF the JIT vs PBL result (correctness) without fragile
-// hardcoded constants. Honors globalThis.JS_ITERS / JS_WARM.
 (function () {
   if (typeof Benchmark === "undefined") { print("ERR=no-Benchmark"); return; }
   var iters = (typeof globalThis.JS_ITERS !== "undefined") ? globalThis.JS_ITERS : 30;

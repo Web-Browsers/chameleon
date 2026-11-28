@@ -1,8 +1,3 @@
-// Run the benchmark INSIDE the real chameleon-wasm engine (the JS->WASM JIT target)
-// via the embed-chrome harness + chameleonEval. Fetches the IIFE bundle + dataset
-// into the engine, builds uboBench, runs the compile+load loop, prints timings.
-//
-//   node run-chameleoneval.cjs [list] [iters]
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
@@ -14,7 +9,6 @@ const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 const list = (process.argv[2] || 'easylist.txt');
 const iters = parseInt(process.argv[3] || '5', 10);
 
-// static server for this dir (serves build/ + data/)
 const assetServer = http.createServer((req, res) => {
     const p = path.join(__dirname, decodeURIComponent(req.url.split('?')[0]));
     if ( !p.startsWith(__dirname) || !fs.existsSync(p) ) { res.writeHead(404); return res.end('nf'); }
@@ -48,7 +42,7 @@ const BENCH = `
         await sleep(4000);
         console.log(`running benchmark in-engine: ${list}  iters=${iters}`);
         await page.evaluate((j) => window.chameleonEval(j), BENCH);
-        await sleep(160000);   // generous: interpreted compile is slow
+        await sleep(160000);
     } catch (e) { console.log('exc', e.message); }
     finally { await browser.close(); chromeServer.close(); assetServer.close(); }
     process.exit(0);

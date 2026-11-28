@@ -1,31 +1,3 @@
-// Provider-backed WasmFS backend (persistent /profile, async FsProvider).
-//
-// A path-based, whole-file backend whose storage is the consumer's async
-// FsProvider (default: OPFS). Unlike WasmFS's OPFS backend (ranged access
-// handles on a dedicated worker), this matches chameleon.js's whole-file provider
-// API (stat/readFile/writeFile/readdir/mkdir/unlink/rename) and proxies I/O to
-// the runtime MAIN thread R -- because a consumer's FsProvider is an ordinary JS
-// object living on R (only the built-in OPFS provider could run on a worker).
-//
-// Per file: materialize-on-open (one async readFile into an in-memory buffer),
-// then read/write hit the buffer LOCALLY on the calling thread (no proxy), and
-// flush-on-close/sync writes the whole buffer back. Per directory: getChild ->
-// stat, insert* -> create/mkdir, removeChild -> unlink, insertMove -> rename,
-// getEntries -> readdir. Each File/Directory carries its mount-relative path
-// (WasmFS resolves component-by-component; we accumulate). WasmFS's dcache means
-// getChild only fires on a cache miss and freshly-inserted files are cached
-// until flushed, so no eager provider writes are needed.
-//
-// Correctness under WasmFS: the FS syscall runs on the calling Chameleon worker and
-// holds WasmFS's locks throughout; we proxy only the async I/O to R and block
-// the worker (Atomics) until proxy_finish. R doing the I/O does not break FS
-// atomicity (the FS logic + locks stay on the worker) -- this is the key
-// difference from the old legacy-FS async-on-R hack.
-//
-// Installed by patch-emsdk-wasmfs.mjs + #included by syscalls.cpp (compiled into
-// libwasmfs). The JS hooks (provider_*) are resolved at final link from
-// build/provider-fs.js (--js-library). mountId selects the consumer provider
-// (Module.chameleonProviders[mountId]).
 
 #pragma once
 
@@ -51,13 +23,9 @@
 namespace wasmfs {
 namespace provider {
 
-// JS hooks (provider-fs.js). First arg is the proxying ctx (proxy_finish on
-// completion). All run on R. Paths are mount-relative, NUL-terminated UTF-8.
 extern "C" {
 void provider_stat(em_proxying_ctx* ctx, int mountId, const char* path,
                    int* outExists, int* outIsDir, int64_t* outSize);
-// On hit: *outPtr = malloc'd heap buffer (caller frees), *outLen = length.
-// On miss/error: *outPtr = 0, *outErr = -errno.
 void provider_read(em_proxying_ctx* ctx, int mountId, const char* path,
                    uint8_t** outPtr, int* outLen, int* outErr);
 void provider_write(em_proxying_ctx* ctx, int mountId, const char* path,
@@ -72,9 +40,6 @@ void provider_rename(em_proxying_ctx* ctx, int mountId, const char* from,
                      const char* to, int* outErr);
 }
 
-// Proxies a ctx-taking thunk to the runtime main thread and blocks until the
-// async JS hook calls proxy_finish. (FS ops originate on Chameleon worker threads
-// under PROXY_TO_PTHREAD, never on R, so this never self-proxies.)
 class MainProxy {
   emscripten::ProxyingQueue queue;
   pthread_t target;
@@ -102,8 +67,6 @@ private:
   bool loaded = false;
   bool dirty = false;
 
-  // Async-fetch the whole file into `buffer` once. A provider miss leaves an
-  // empty buffer (e.g. a just-created file) -- not an error.
   void materialize() {
     if (loaded) return;
     uint8_t* p = nullptr;
@@ -174,7 +137,7 @@ private:
 class ProviderDirectory : public Directory {
 public:
   int mountId;
-  std::string path; // mount-relative; "" for the mount root
+  std::string path;
   MainProxy& proxy;
 
   ProviderDirectory(mode_t mode, backend_t backend, int mountId,
@@ -205,8 +168,6 @@ private:
 
   std::shared_ptr<DataFile> insertDataFile(const std::string& name,
                                            mode_t mode) override {
-    // Created lazily: the empty file lives in the dcache and is persisted on the
-    // first flush (write + close). No provider call here.
     return std::make_shared<ProviderFile>(mode, getBackend(), mountId,
                                           childPath(name), proxy);
   }
@@ -225,12 +186,10 @@ private:
 
   std::shared_ptr<Symlink> insertSymlink(const std::string&,
                                          const std::string&) override {
-    return nullptr; // symlinks not supported
+    return nullptr;
   }
 
   int insertMove(const std::string& name, std::shared_ptr<File> file) override {
-    // All files in this backend are ProviderFile/ProviderDirectory, so the
-    // kind-based cast is safe (avoids RTTI; matches the OPFS backend style).
     std::string from;
     if (file->is<DataFile>()) {
       auto f = std::static_pointer_cast<ProviderFile>(file);
@@ -285,7 +244,7 @@ public:
   explicit ProviderBackend(int mountId) : mountId(mountId) {}
 
   std::shared_ptr<DataFile> createFile(mode_t mode) override {
-    return nullptr; // raw files need a parent directory (as in the OPFS backend)
+    return nullptr;
   }
   std::shared_ptr<Directory> createDirectory(mode_t mode) override {
     return std::make_shared<ProviderDirectory>(mode, this, mountId, "", proxy);
@@ -295,20 +254,17 @@ public:
   }
 };
 
-} // namespace provider
-} // namespace wasmfs
+}
+}
 
 extern "C" {
 
-// Mount entry (called from JS: Module._wasmfs_create_provider_backend(id), then
-// FS.mount). mountId selects Module.chameleonProviders[mountId] in provider-fs.js.
 wasmfs::backend_t wasmfs_create_provider_backend(int mountId) {
   return wasmfs::wasmFS.addBackend(
     std::make_unique<wasmfs::provider::ProviderBackend>(mountId));
 }
 
 
-// readdir callback: provider-fs.js calls this once per entry.
 void EMSCRIPTEN_KEEPALIVE provider_record_entry(void* entriesVec,
                                                 const char* name, int isDir) {
   auto* entries = static_cast<std::vector<wasmfs::Directory::Entry>*>(entriesVec);
@@ -318,4 +274,4 @@ void EMSCRIPTEN_KEEPALIVE provider_record_entry(void* entriesVec,
                       0});
 }
 
-} // extern "C"
+}

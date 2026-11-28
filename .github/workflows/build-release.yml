@@ -1,31 +1,5 @@
 name: build-and-release
 
-# Builds the full Chameleon->wasm engine and the chameleon.js package, then attaches the
-# packaged library (dist/chameleon.js + dist/chameleon.wasm + the wasm/ engine artifacts)
-# to a GitHub Release. (embed-xul/ + embed-chrome/ are legacy stubs and are NOT built
-# here -- the maintained package is chameleon.js/.)
-#
-# Releases: every master push replaces the rolling `latest` prerelease; bumping
-# chameleon.js/package.json "version" on master also tags + publishes v<version>;
-# pushing a v* tag by hand still publishes a release for that tag.
-#
-# !!! HEAVY BUILD — READ FIRST !!!
-# A full Chameleon->wasm build is enormous: ~26 GB objdir, a ~3.4 GB (relocatable) libxul.so,
-# a ~245 MB chameleon.wasm, and 25-50 min on 12 cores. On a standard hosted runner
-# (4 vCPU / 16 GB RAM / ~14 GB free disk) this is marginal on ALL THREE axes:
-#   - disk: we free ~30 GB below; still tight. Prefer a larger/self-hosted runner.
-#   - ram:  the final emcc relink (wasm-opt over the 245 MB module) spikes hard, so we
-#           add a best-effort swapfile below. Engine LTO is OFF by default: the libxul
-#           LTO link needs >54 GiB (it OOM-killed an 8-core/31 GiB runner even with
-#           ThinLTO + a --thinlto-jobs cap + 23 GiB swap). Re-enable only on a ~64 GiB+
-#           host with `make ... LTO=1` (see mozconfig + Makefile LTO knob).
-#   - time: on 4 vCPU expect ~2-4 h (job cap is 6 h).
-# If it doesn't fit, switch `runs-on` to a larger runner (e.g. a self-hosted one
-# or GitHub larger runners) — the steps are otherwise unchanged.
-#
-# This workflow is a STARTING POINT; the local upgrade to emscripten 6.0.1 was
-# verified with a DEBUG build. The RELEASE path here runs optimized + wasm-opt but
-# WITHOUT engine LTO (LTO doesn't fit this runner — see above).
 
 on:
   push:
@@ -34,18 +8,16 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write   # create releases / upload assets / push tags
+  contents: write
 
-# One build at a time per ref; a new master push supersedes the running one
-# (the build is hours long on this runner -- don't queue stale builds).
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 env:
-  EMSDK_VERSION: '6.0.1'         # emcc 6.0.1 / clang 23 (bundles binaryen v130)
+  EMSDK_VERSION: '6.0.1'
   RUST_VERSION: '1.95.0'
-  PNPM_VERSION: '9.12.0'         # matches root package.json "packageManager"
+  PNPM_VERSION: '9.12.0'
   MOZBUILD_STATE_PATH: ${{ github.workspace }}/.mozbuild
   MACH_NO_TERMINAL_FOOTER: '1'
 
@@ -57,11 +29,6 @@ jobs:
       - name: Checkout the embedder + build harness (this repo)
         uses: actions/checkout@v4
 
-      # Release naming + auto-tag decision. Artifacts are named after the pushed
-      # tag, or after the chameleon.js package version for branch pushes (which feed
-      # the rolling `latest` prerelease + the auto version release below).
-      # `new_version` is true when no v<version> tag exists yet -- bumping
-      # chameleon.js/package.json "version" on master is what cuts a versioned release.
       - name: Compute the release version/tag
         id: version
         run: |
@@ -81,15 +48,6 @@ jobs:
           echo "new_version=${NEW_VERSION}" >> "$GITHUB_OUTPUT"
           echo ">> version=${PKG_VERSION} tag=${TAG} new_version=${NEW_VERSION}"
 
-      # - name: Free up disk space (Chameleon objdir is ~26 GB)
-      #   uses: jlumbroso/free-disk-space@main
-      #   with:
-      #     tool-cache: true
-      #     android: true
-      #     dotnet: true
-      #     haskell: true
-      #     large-packages: true
-      #     swap-storage: true
 
       - name: Install build prerequisites (clang/libclang for bindgen, etc.)
         run: |
@@ -116,10 +74,6 @@ jobs:
           # mozconfig.full.emscripten reads $LIBCLANG_PATH for --with-libclang-path.
           echo "LIBCLANG_PATH=/usr/lib/llvm-${LLVM_VER}/lib" >> "$GITHUB_ENV"
 
-      # Install emscripten from a FRESH emsdk clone (its bundled tags know 6.0.x; an
-      # older/cached emsdk may not). em_config reads $EMSDK and resolves binaryen at
-      # $EMSDK/upstream -- emsdk 6.0.1 bundles binaryen v130, which accepts the wasm
-      # features rust/LLVM emit, so NO separate binaryen install is needed anymore.
       - name: Set up emscripten ${{ env.EMSDK_VERSION }}
         run: |
           git clone --depth 1 https://github.com/emscripten-core/emsdk.git "$HOME/emsdk"
@@ -138,8 +92,6 @@ jobs:
           components: rust-src
           targets: wasm32-unknown-emscripten
 
-      # chameleon.js's package build (rspack bundle) runs under pnpm; the repo pins
-      # pnpm via package.json "packageManager", so let corepack provide it.
       - name: Set up Node + pnpm ${{ env.PNPM_VERSION }}
         uses: actions/setup-node@v4
         with:
@@ -150,17 +102,10 @@ jobs:
           corepack prepare "pnpm@${PNPM_VERSION}" --activate
           pnpm --version
 
-      # em_config is committed and portable (reads $EMSDK; binaryen defaults to the
-      # emsdk's bundled $EMSDK/upstream), so no shim or config generation is needed.
 
       - name: Clone the pinned Chameleon engine fork (depth 1)
         run: make firefox
 
-      # Memory headroom safety net. Engine LTO is OFF by default (it needs >54 GiB and
-      # OOM-killed this 8-core/~31 GiB runner), so the big remaining spike is wasm-opt
-      # -O3 over the ~250 MB module at the final relink. Adding swap lets a peak above
-      # RAM spill instead of getting OOM-killed (SIGTERM / exit 143). Fully best-effort
-      # -- never fails the job (a runner may already have swap, lack disk, or forbid swapon).
       - name: Add swap headroom (best-effort)
         run: |
           if swapon --show 2>/dev/null | grep -q .; then
@@ -172,8 +117,6 @@ jobs:
             && echo ">> added 24G swap at $SW" || echo "!! could not add swap (continuing without it)"
           free -h || true
 
-      # No path rewriting needed: mozconfig.full.emscripten derives its objdir and
-      # FreeType include from $topsrcdir, and libclang from $LIBCLANG_PATH (set above).
 
       - name: "Build the engine + chameleon.js (release: zstd + wasm-opt, no engine LTO) — long"
         run: |
@@ -222,16 +165,6 @@ jobs:
           path: chameleon.js-*.tar.gz
           if-no-files-found: error
 
-      # Build the chrome-demo as a static Vite site (the full Firefox front-end demo).
-      # Runs AFTER the chameleon.js artifact upload so that primary artifact is published
-      # even if the demo build trips. `make chrome-assets` stages the GRE resource set
-      # from the engine objdir via rsync into public/chrome-assets.tar.zst; the vite
-      # build then emits the served chameleon.wasm[.zst]. CHAMELEON_OBJDIR points the staging
-      # at the RELEASE objdir (its default is the local debug objdir). chameleon.js
-      # (workspace dep) + node_modules already exist from `make libxul` above.
-      # NOTE: chrome-demo/dist is a static site that still must be served
-      # cross-origin-isolated (COOP/COEP) WITH a WISP proxy at /wisp (the demo's
-      # dev/preview server provides both; a plain static host does not).
       - name: Build the chrome-demo (static Vite build)
         run: |
           export CHAMELEON_OBJDIR="${{ github.workspace }}/obj-full-emscripten-release"
@@ -256,11 +189,6 @@ jobs:
             chrome-demo-*.tar.gz
           generate_release_notes: true
 
-      # --- rolling `latest` + auto version tag (master pushes) ---------------
-      # anuraOS-style continuous releases: every master build replaces the
-      # `latest` prerelease (delete + recreate so the tag always points at this
-      # commit), and bumping chameleon.js/package.json "version" additionally cuts a
-      # permanent v<version> tag + release from the same artifacts.
       - name: Delete the previous rolling release + tag
         if: github.ref == 'refs/heads/master'
         uses: dev-drprasad/delete-tag-and-release@v1.0.1

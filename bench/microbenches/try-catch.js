@@ -1,5 +1,3 @@
-// try/catch in a hot loop + occasional throw: the try-body-in-JIT / catch-in-PBL
-// deopt-in-error path.
 class Benchmark {
   setup() { this.n = 200000; }
   runIteration() {

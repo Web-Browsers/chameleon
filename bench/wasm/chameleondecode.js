@@ -1,8 +1,3 @@
-// Decode (and try to instantiate) the real 247MB / 362K-function chameleon.wasm in
-// the interpreter. Validates lazy decode + shared-memory + atomics acceptance at
-// engine scale. Needs a built chameleon.wasm (make libxul). Run from the repo root:
-//   GECKO_WASM_INTERP=1 node bench/main.ts __exec bench/wasm/chameleondecode.js
-// (edit PATH below, or set globalThis.CHAMELEON_WASM in a prelude, to point elsewhere.)
 var PATH = (typeof globalThis.CHAMELEON_WASM !== "undefined") ? globalThis.CHAMELEON_WASM
          : "chameleon.js/dist/chameleon.wasm";
 var t0 = Date.now();
@@ -19,7 +14,6 @@ try {
   throw e;
 }
 
-// Try to instantiate with stubbed imports + a shared memory matching the import.
 var t2 = Date.now();
 try {
   var mem = new WebAssembly.Memory({ initial: 8192, maximum: 65536, shared: true });

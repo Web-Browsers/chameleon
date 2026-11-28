@@ -1,19 +1,4 @@
 #!/usr/bin/env node
-// Post-link patch for wasm/chameleon.js (the emscripten glue, regenerated on every
-// link). WebRender's GLSL declares some `out` varyings AFTER main() (pattern
-// code is #included after the framework that defines main). That is legal for a
-// native GL driver, but when the compositor's GL context is a *host browser's*
-// WebGL2 (our emscripten passthrough) some implementations -- notably Firefox --
-// run ANGLE's "initialize output variables" pass, which injects `out = 0` at the
-// top of main() and then references the varying before its later declaration ->
-// "undeclared", so the shader fails to compile and GPU mode shows nothing.
-//
-// Fix: in _glShaderSource, for vertex sources, hoist global `varying`/`out`
-// declarations that appear after main() up to just after the prefix's feature
-// defines (preserving any #ifdef guard), expanding the `varying` macro to `out`.
-// Chrome tolerates the original order, so this is a no-op there.
-//
-// Idempotent: re-running on an already-patched file does nothing.
 import { readFileSync, writeFileSync } from 'node:fs';
 
 const path = process.argv[2];
@@ -21,8 +6,6 @@ if (!path) { console.error('usage: patch-chameleon-shaderfix.mjs <chameleon.js>'
 
 let src = readFileSync(path, 'utf8');
 
-// Match the _glShaderSource body whitespace-tolerantly (emscripten's codegen
-// indentation has changed across versions, e.g. 1 -> 2 spaces in 6.0.1).
 const CALL_RE = /var source = GL\.getSource\(shader, count, string, length\);\s*\n\s*GLctx\.shaderSource\(GL\.shaders\[shader\], source\);/;
 const CALL_TO = 'var source = GL.getSource(shader, count, string, length);\n  try { source = __wrHoistVaryings(source); } catch(e){}\n  GLctx.shaderSource(GL.shaders[shader], source);';
 
@@ -60,7 +43,6 @@ function __wrHoistVaryings(src) {
 }
 `;
 
-// --- Patch 1: WebRender shader hoist (host WebGL) ---
 if (!src.includes('__wrHoistVaryings')) {
   if (!CALL_RE.test(src)) {
     console.error('patch-chameleon-shaderfix: could not find the _glShaderSource call site; emscripten output may have changed -- update this patch.');
@@ -70,14 +52,6 @@ if (!src.includes('__wrHoistVaryings')) {
   console.log('patch-chameleon-shaderfix: injected __wrHoistVaryings into ' + path);
 }
 
-// --- Patch 2: proxied-JS completion (emscripten 6.0.x) ---
-// _emscripten_receive_on_main_thread_js runs a proxied JS function on the main
-// thread and, when a completion ctx is present, does `rtn.then(...)` -- assuming
-// the proxied function returned a Promise. Our `__proxy:'sync'` library functions
-// (wisp-syscalls.js socket/select/poll/lookup_name) and MAIN_THREAD_EM_ASM calls
-// return plain values, so `.then` throws ("rtn.then is not a function") and the
-// proxied syscall never completes -> WISP networking hangs. Wrap in Promise.resolve
-// so both sync values and real Promises complete correctly.
 const PROXY_FROM = 'rtn.then(rtn => __emscripten_run_js_on_main_thread_done(ctx, ctxArgs, rtn));';
 const PROXY_TO = 'Promise.resolve(rtn).then(rtn => __emscripten_run_js_on_main_thread_done(ctx, ctxArgs, rtn));';
 if (!src.includes(PROXY_TO)) {
@@ -89,34 +63,6 @@ if (!src.includes(PROXY_TO)) {
   console.log('patch-chameleon-shaderfix: wrapped proxied-JS completion in Promise.resolve in ' + path);
 }
 
-// --- Patch 3: scoped (manual) JSPI for the GPU present-yield ---
-// We deliberately do NOT build with -sJSPI: global JSPI makes EVERY async op (the
-// OPFS backend, image decode, proxy waits) suspend, and those die ("SuspendError:
-// trying to suspend JS frames") under Chameleon's pervasive JS frames -- the xptcall
-// trampoline (WasmInvoke) on every JS->XPCOM call, DOM binding entrypoints, EM_ASM.
-// JSPI's WebAssembly.Suspending/promising are raw browser APIs (Chromium 137+) that
-// work on a plain wasm; -sJSPI just auto-wraps everything. So we wire JSPI for ONLY
-// gl_present_yield, in two surgical spots:
-//
-//  (a) the gl_present_yield IMPORT becomes WebAssembly.Suspending, so calling it from
-//      wasm suspends the calling stack until its Promise (a setTimeout(0) macrotask)
-//      resolves; and
-//  (b) the pthread ENTRY (invokeEntryPoint) becomes WebAssembly.promising, so the
-//      thread runs on a JSPI stack that the suspend can unwind to.
-//
-// (b) is the correct boundary: the actual SwapBuffers stack is
-//   onmessage('run') -> invokeEntryPoint -> nsThread::ThreadFunc
-//     -> MessagePumpForNonMainThreads::Run -> NS_ProcessNextEvent
-//     -> RenderThread::HandleWrNotifierEvents -> ... -> SwapBuffers -> gl_present_yield.
-// i.e. the Renderer thread reaches the present through its own blocking message loop,
-// which lives inside invokeEntryPoint -- NOT through the emscripten proxy/mailbox
-// executors. Wrapping the entry is exactly what -sJSPI auto-does for pthread entries.
-// When gl_present_yield suspends, invokeEntryPoint returns a pending Promise back to
-// onmessage, freeing the worker's event loop -- THAT is when the browser implicit-
-// presents the Renderer thread's transferred OffscreenCanvas to the #screen placeholder
-// -- then the setTimeout(0) resumes the thread. Every other thread's entry is also
-// promising but never hits a Suspending import, so it runs straight through (returning
-// an already-resolved Promise); no collateral, no other op changes its block model.
 const SUSP_FROM = 'gl_present_yield: _gl_present_yield,';
 const SUSP_TO = 'gl_present_yield: new WebAssembly.Suspending(_gl_present_yield),';
 if (!src.includes(SUSP_TO)) {
@@ -127,9 +73,6 @@ if (!src.includes(SUSP_TO)) {
   src = src.replace(SUSP_FROM, SUSP_TO);
   console.log('patch-chameleon-shaderfix: wrapped gl_present_yield import with WebAssembly.Suspending in ' + path);
 }
-// invokeEntryPoint: run the thread main on a promising stack. The thread main may
-// suspend (RenderThread) and run forever (its message loop), so finish() -- which
-// exits the pthread -- must wait for the returned Promise instead of running inline.
 const ENTRY_FROM =
   '  var result = getWasmTableEntry(ptr)(arg);\n' +
   '  checkStackCookie();\n' +

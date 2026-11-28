@@ -1,4 +1,3 @@
-// Polymorphic indirect call dispatch (the call IC / wjhelp fallback path).
 class Benchmark {
   setup() {
     this.fns = [(a) => a + 1, (a) => a * 2, (a) => a - 3, (a) => (a ^ 5) | 0];

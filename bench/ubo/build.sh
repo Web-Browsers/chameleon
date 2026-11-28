@@ -1,8 +1,4 @@
 #!/usr/bin/env bash
-# Bundle uBlock's SNFE compile+load path into self-contained files.
-# - build/compile-bundle.iife.js : globalThis.uboBench = {...}  (for the chameleon-wasm `js` shell, browser, chameleonEval)
-# - build/compile-bundle.mjs     : ESM exports                  (alt for node)
-# Unminified + --keep-names so function names survive for JIT profiling.
 set -euo pipefail
 cd "$(dirname "$0")"
 

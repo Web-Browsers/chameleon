@@ -1,20 +1,10 @@
 #!/usr/bin/env bash
-# Build the minimal SpiderMonkey-only embedder (libjs_static.a, NO libxul) ->
-# build/embed.{js,wasm} for node. This is the wasm SpiderMonkey the bench harness
-# (bench/main.ts) loads. Fast iteration on the JS->wasm JIT:
-#   bash bench/spidermonkey.js/fastjit.sh    # recompile WasmJit*.cpp + relink (~65s)
-#   node bench/main.ts octane richards
-#
-# Sources (embed.cpp, rust-stubs.c, wasm-host-bridge.js) live next to this script;
-# build artifacts (embed.js, embed.wasm, *.o, link.err) go in build/.
 set -u
-HERE="$(cd "$(dirname "$0")" && pwd)"            # bench/spidermonkey.js
-ROOT="$(cd "$HERE/../.." && pwd)"                # firefox-wasm repo root
+HERE="$(cd "$(dirname "$0")" && pwd)"
+ROOT="$(cd "$HERE/../.." && pwd)"
 OBJ="$ROOT/obj-js-emscripten"
 OUT="$HERE/build"
 mkdir -p "$OUT"
-# The emscripten embed.js is CommonJS (module.exports). bench/package.json is
-# type:module, so mark build/ as a CJS island or node mis-parses embed.js as ESM.
 echo '{ "type": "commonjs" }' > "$OUT/package.json"
 export EMSDK="${EMSDK:-/home/claude/emsdk}"
 export EM_CONFIG="$ROOT/em_config"
@@ -33,9 +23,6 @@ echo ">> compiling embed.cpp"
 em++ "${CXXFLAGS[@]}" -c "$HERE/embed.cpp" -o "$OUT/embed.o" || exit 1
 
 LIBJS="$OBJ/js/src/build/libjs_static.a"
-# libjs_static.a folds in lz4/xxhash; add the C++ deps it references but doesn't
-# contain: mfbt, the allocator (mozalloc), and the mozglue/misc bits. Rust symbols
-# come from rust-stubs.c (no rust lib in this objdir).
 MOZGLUE=(
   "$OBJ/mfbt/Unified_cpp_mfbt0.o" "$OBJ/mfbt/Unified_cpp_mfbt1.o"
   "$OBJ/memory/mozalloc/Unified_cpp_memory_mozalloc0.o"
@@ -56,7 +43,7 @@ SETTINGS=(
   -sMAXIMUM_MEMORY=4294967296
   -sSTACK_SIZE=8388608
   -sEXIT_RUNTIME=0
-  -sALLOW_TABLE_GROWTH=1     # the JIT bridge builds export trampolines via addFunction()
+  -sALLOW_TABLE_GROWTH=1
   -sWASM_BIGINT=1
   -sMODULARIZE=1
   -sEXPORT_NAME=createEmbed
@@ -64,7 +51,7 @@ SETTINGS=(
   -sEXPORTED_RUNTIME_METHODS=ccall,cwrap,addFunction,removeFunction,ENV,FS,callMain
   -sENVIRONMENT=node
   -sNODERAWFS=1
-  -sINVOKE_RUN=0            # don't auto-run main; the node runner calls callMain(argv)
+  -sINVOKE_RUN=0
   --js-library "$HERE/wasm-host-bridge.js"
   -Wl,--strip-debug
 )

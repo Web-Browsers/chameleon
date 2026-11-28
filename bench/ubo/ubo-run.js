@@ -1,11 +1,4 @@
-// uBlock filter-compile driver for the embed harness. Run via the unified runner:
-//   node bench/main.ts ubo            # JIT
-//   node bench/main.ts ubo --pbl      # PBL baseline    (--ab for both + ratio)
-// main.ts runs this child with cwd=bench/ubo, so load()/read() below resolve
-// build/ + data/ self-relatively. globalThis.UBO_LIST / UBO_ITERS may override.
-// Mirrors bench-shell.js but for the minimal embed (uses read()).
 
-// --- shim globals the uBlock SNFE dependency graph touches (from ubo-bench/shim.mjs) ---
 (function () {
   var g = globalThis;
   if (typeof g.self === 'undefined') { g.self = g; }
@@ -18,8 +11,6 @@
   }
   if (typeof g.CSS === 'undefined') { g.CSS = { supports: function () { return false; } }; }
 
-  // Timers: the compile+load path is synchronous, so deferred work is non-essential.
-  // No-op stubs (returning an id) avoid ReferenceErrors without changing the measured work.
   if (typeof g.setTimeout === 'undefined') { g.setTimeout = function () { return 0; }; }
   if (typeof g.clearTimeout === 'undefined') { g.clearTimeout = function () {}; }
   if (typeof g.setInterval === 'undefined') { g.setInterval = function () { return 0; }; }
@@ -28,8 +19,6 @@
   if (typeof g.requestIdleCallback === 'undefined') { g.requestIdleCallback = function () { return 0; }; }
   if (typeof g.cancelIdleCallback === 'undefined') { g.cancelIdleCallback = function () {}; }
 
-  // Host web-APIs the minimal embed lacks (the chameleon-wasm js shell has them). uBlock's
-  // SNFE compile/load graph touches these; provide functional polyfills.
   if (typeof g.URL === 'undefined') {
     var reURL = /^([a-z][a-z0-9+.-]*:)?(?:\/\/([^\/?#]*))?([^?#]*)(\?[^#]*)?(#.*)?$/i;
     g.URL = function (url, base) {
@@ -109,8 +98,7 @@
   }
 })();
 
-// Paths are relative to bench/ubo (main.ts runs this child with cwd=bench/ubo).
-load('build/compile-bundle.iife.js');   // -> globalThis.uboBench
+load('build/compile-bundle.iife.js');
 
 var LIST = (typeof globalThis.UBO_LIST !== 'undefined') ? globalThis.UBO_LIST : 'easylist.txt';
 var ITERS = (typeof globalThis.UBO_ITERS !== 'undefined') ? globalThis.UBO_ITERS : 4;
@@ -138,6 +126,6 @@ if (warm.length) {
   var c = avg('compileMs'), l = avg('loadMs'), t = avg('totalMs');
   print('UBO warm avg (runs 1..' + (runs.length - 1) + '): compile ' + c.toFixed(1) +
         'ms  load ' + l.toFixed(1) + 'ms  total ' + t.toFixed(1) + 'ms');
-  print('UBOTOTALMS=' + t.toFixed(1));   // lower = better; compare JIT vs PBL
+  print('UBOTOTALMS=' + t.toFixed(1));
   print('UBOCOMPILEMS=' + c.toFixed(1));
 }

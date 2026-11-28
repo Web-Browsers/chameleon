@@ -1,8 +1,3 @@
-// C implementations of the encoding_rs C API + misc Rust hooks that SpiderMonkey's
-// libjs_static.a references but which aren't built in the standalone --enable-project=js
-// objdir (no Rust staticlib). Correct for valid ASCII/UTF-8/UTF-16 (what the harness runs);
-// invalid-input edge cases are handled conservatively. Signatures match dist/include/
-// encoding_rs.h + encoding_rs_mem.h.
 #include <stddef.h>
 #include <stdint.h>
 #include <stdbool.h>
@@ -11,9 +6,6 @@
 void install_rust_hooks(void) {}
 int pthread_setname_np(unsigned long t, const char* n) { (void)t; (void)n; return 0; }
 
-// mozjemalloc arena API: this standalone build has no MOZ_MEMORY, so the GC/allocator use
-// emscripten's libc malloc. SpiderMonkey still references the arena API -> map it to plain
-// malloc (arena ignored). arena_id_t == size_t.
 size_t moz_create_arena_with_params(void* params) { (void)params; return 1; }
 void moz_dispose_arena(size_t a) { (void)a; }
 void* moz_arena_malloc(size_t a, size_t n) { (void)a; return malloc(n); }
@@ -21,7 +13,6 @@ void* moz_arena_calloc(size_t a, size_t n, size_t s) { (void)a; return calloc(n,
 void* moz_arena_realloc(size_t a, void* p, size_t n) { (void)a; return realloc(p, n); }
 void moz_arena_free(size_t a, void* p) { (void)a; free(p); }
 
-// --- ASCII / UTF-8 validation ----------------------------------------------------------
 size_t encoding_ascii_valid_up_to(const uint8_t* buf, size_t len) {
   for (size_t i = 0; i < len; i++) if (buf[i] >= 0x80) return i;
   return len;
@@ -37,9 +28,9 @@ static size_t utf8_valid_prefix(const uint8_t* b, size_t len) {
     else if ((c & 0xF0) == 0xE0) { n = 2; lo = 0x800; hi = 0xFFFF; }
     else if ((c & 0xF8) == 0xF0) { n = 3; lo = 0x10000; hi = 0x10FFFF; }
     else return i;
-    if (i + n >= len + 0) { /* maybe incomplete */ }
+    if (i + n >= len + 0) {                        }
     if (i + n > len - 0) {}
-    if (i + 1 + n > len) return i;  // incomplete trailing sequence
+    if (i + 1 + n > len) return i;
     uint32_t cp = c & (0x7F >> n);
     for (size_t k = 1; k <= n; k++) {
       uint8_t t = b[i + k];
@@ -55,7 +46,6 @@ size_t encoding_utf8_valid_up_to(const uint8_t* buf, size_t len) {
   return utf8_valid_prefix(buf, len);
 }
 
-// --- latin1 <-> utf16 ------------------------------------------------------------------
 void encoding_mem_convert_latin1_to_utf16(const char* src, size_t slen,
                                           uint16_t* dst, size_t dlen) {
   size_t n = slen < dlen ? slen : dlen;
@@ -67,7 +57,6 @@ void encoding_mem_convert_utf16_to_latin1_lossy(const uint16_t* src, size_t slen
   for (size_t i = 0; i < n; i++) dst[i] = (char)(uint8_t)src[i];
 }
 
-// --- utf8 -> utf16 (input assumed valid) -----------------------------------------------
 size_t encoding_mem_convert_utf8_to_utf16_without_replacement(const char* src8,
                                                               size_t slen,
                                                               uint16_t* dst,
@@ -95,7 +84,6 @@ size_t encoding_mem_convert_utf8_to_utf16_without_replacement(const char* src8,
   return o;
 }
 
-// --- utf16 -> utf8 ---------------------------------------------------------------------
 static size_t utf16_to_utf8(const uint16_t* src, size_t slen, char* dst, size_t dlen,
                             size_t* readOut) {
   size_t i = 0, o = 0;
@@ -138,7 +126,6 @@ void encoding_mem_convert_utf16_to_utf8_partial(const uint16_t* src, size_t* sle
   *slen = read; *dlen = wrote;
 }
 
-// --- latin1 -> utf8 (partial) ----------------------------------------------------------
 void encoding_mem_convert_latin1_to_utf8_partial(const char* src, size_t* slen,
                                                  char* dst, size_t* dlen) {
   const uint8_t* s = (const uint8_t*)src;
@@ -154,7 +141,6 @@ void encoding_mem_convert_latin1_to_utf8_partial(const char* src, size_t* slen,
   *slen = i; *dlen = o;
 }
 
-// --- utf16 validity --------------------------------------------------------------------
 size_t encoding_mem_utf16_valid_up_to(const uint16_t* buf, size_t len) {
   size_t i = 0;
   while (i < len) {
@@ -163,7 +149,7 @@ size_t encoding_mem_utf16_valid_up_to(const uint16_t* buf, size_t len) {
       if (i + 1 < len && buf[i + 1] >= 0xDC00 && buf[i + 1] <= 0xDFFF) { i += 2; continue; }
       return i;
     }
-    if (u >= 0xDC00 && u <= 0xDFFF) return i;  // unpaired low surrogate
+    if (u >= 0xDC00 && u <= 0xDFFF) return i;
     i++;
   }
   return len;
@@ -180,7 +166,6 @@ void encoding_mem_ensure_utf16_validity(uint16_t* buf, size_t len) {
   }
 }
 
-// --- latin1 predicates -----------------------------------------------------------------
 bool encoding_mem_is_utf16_latin1(const uint16_t* buf, size_t len) {
   for (size_t i = 0; i < len; i++) if (buf[i] > 0xFF) return false;
   return true;
@@ -200,5 +185,4 @@ bool encoding_mem_is_utf8_latin1(const char* buf, size_t len) {
   return true;
 }
 
-// String.prototype.normalize backing (intl Rust); not exercised by the JIT harness.
 void js_normalize(void) { abort(); }

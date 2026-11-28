@@ -1,5 +1,3 @@
-// Host (node) runner -- validates correctness + gives a native baseline.
-// Usage: node run-node.mjs [list1.txt,list2.txt] [iters]
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';

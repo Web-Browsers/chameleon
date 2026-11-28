@@ -1,88 +1,35 @@
-// Repo-local emscripten --js-library: route Chameleon's H.264 video decode to the
-// HOST browser's WebCodecs VideoDecoder (wired in via build-embed-full.sh with
-// `--js-library`).
-//
-// WHY: our wasm32 build has no in-process H.264 decoder (ffvpx on wasm is
-// audio-only; libavcodec's H.264 isn't compiled). The host browser HAS a real,
-// GPU-backed H.264 decoder exposed as WebCodecs `VideoDecoder`. A new Chameleon
-// PlatformDecoderModule (dom/media/platforms/wasm/WebCodecsProxyDecoderModule)
-// drives this bridge to decode AVCC samples and receive I420 frames back.
-//
-// THREADING: Chameleon runs each MediaDataDecoder on a PLATFORM_DECODER TaskQueue,
-// i.e. a pthread (Web Worker). WebCodecs `VideoDecoder` only exists on the
-// runtime MAIN (window) thread. So the 5 entrypoints below are `__proxy:'sync'`:
-// the calling decoder worker blocks while the body runs on main (where the
-// VideoDecoder lives), exactly like wisp_select_scan. The decoder worker and
-// main communicate through a per-decoder CONTROL BLOCK (a shared-heap int32
-// array, alloc'd C++-side) holding atomics + a frame ring.
-//
-//   control block (int32 indices; see $wcOff):
-//     [WC_WRITE] producer count  (main bumps after publishing a frame)
-//     [WC_READ]  consumer count  (worker bumps after consuming a frame)
-//     [WC_FLUSH] flush-done count (main bumps when host flush() completes)
-//     [WC_ERROR] sticky error flag (main sets on decode/configure error)
-//     [WC_FUTEX] wake word        (main Atomics.add+notify; worker futex-waits)
-//     [WC_HDR..] frame ring: RING_N slots x SLOT_INTS ints (see SL_* offsets)
-//
-// FRAME PATH: VideoDecoder emits a VideoFrame on main -> onFrame() reads it in its
-// NATIVE pixel format and writes 3-plane I420 into a freshly malloc'd shared-heap
-// buffer (the C++ side / DrainRing is hardcoded to 3-plane 4:2:0, skip=0):
-//   - I420/I420A          : copied plane-wise (alpha ignored).
-//   - NV12                : interleaved UV plane deinterleaved into separate U/V.
-//   - RGBA/RGBX/BGRA/BGRX : packed RGB (what Chrome's GPU H.264 decoder emits here,
-//     as BGRX) converted to full-range BT.601 I420 (Y per pixel; U/V from 2x2-box-
-//     averaged RGB), tagged to Chameleon as matrix=BT.601, range=full.
-// We do NOT request a copyTo({format:'I420'}) conversion -- Chrome rejects it for its
-// native GPU formats ("pixel format conversion is not supported"). onFrame then
-// publishes a descriptor into the ring, bumps WC_WRITE and wakes the worker. The
-// worker (C++ DrainRing) hands the planes to VideoData::CreateAndCopyData (which
-// COPIES them), frees the buffer, and bumps WC_READ.
-//
-// LIFECYCLE / RACES: malloc happens on main, free happens on whichever thread
-// finishes with the buffer (shared dlmalloc under -pthread -> safe). A `gen`
-// counter on each decoder is bumped on reset()/destroy(); an async onFrame that
-// finishes its copyTo AFTER a reset re-checks gen and, if stale, frees only its
-// own (never-published) buffer and drops the frame -- it never touches the
-// control block, which the worker may have freed. reset()/destroy() run on main
-// while the worker is blocked inside the sync proxy call, so they never race the
-// worker's ring access.
 
 mergeInto(LibraryManager.library, {
-  // Control-block + ring-slot layout. Shared with the C++ side
-  // (WebCodecsProxyDecoderModule.cpp must use identical values).
   $wcOff: {
     WC_WRITE: 0, WC_READ: 1, WC_FLUSH: 2, WC_ERROR: 3, WC_FUTEX: 4,
     WC_HDR: 5,
     RING_N: 64, SLOT_INTS: 14,
-    // ring-slot int32 fields:
-    SL_PTR: 0,   // shared-heap pointer to the I420 buffer (malloc'd on main)
-    SL_LEN: 1,   // buffer byte length (allocationSize)
-    SL_W: 2,     // visible width
-    SL_H: 3,     // visible height
-    SL_SY: 4,    // Y stride
-    SL_SU: 5,    // U stride
-    SL_SV: 6,    // V stride
-    SL_OY: 7,    // Y plane offset within the buffer
-    SL_OU: 8,    // U plane offset
-    SL_OV: 9,    // V plane offset
-    SL_TSLO: 10, // timestamp (microseconds) low 32 bits
-    SL_TSHI: 11, // timestamp high 32 bits
-    SL_MTX: 12,  // matrix coefficients code (see matrixCode / C++ MatrixToColorSpace)
-    SL_RANGE: 13 // color range: 1 = full, 0 = limited
+    SL_PTR: 0,
+    SL_LEN: 1,
+    SL_W: 2,
+    SL_H: 3,
+    SL_SY: 4,
+    SL_SU: 5,
+    SL_SV: 6,
+    SL_OY: 7,
+    SL_OU: 8,
+    SL_OV: 9,
+    SL_TSLO: 10,
+    SL_TSHI: 11,
+    SL_MTX: 12,
+    SL_RANGE: 13
   },
 
   $wcRT__deps: ['$wcOff'],
   $wcRT: {
-    decoders: null,   // Map<handle, reg> (lazy)
+    decoders: null,
     nextId: 1,
-    warnedFmt: false, // one-shot guard for the unsupported-format warning
+    warnedFmt: false,
 
     ensure: function () {
       if (!wcRT.decoders) wcRT.decoders = new Map();
     },
 
-    // VideoColorSpace.matrix string -> code consumed by C++ MatrixToColorSpace:
-    //   0 = BT.601, 1 = BT.709 (default), 2 = BT.2020, 3 = Identity/RGB.
     matrixCode: function (s) {
       if (s === 'rgb') return 3;
       if (s === 'bt470bg' || s === 'smpte170m') return 0;
@@ -90,8 +37,6 @@ mergeInto(LibraryManager.library, {
       return 1;
     },
 
-    // Bump the per-decoder wake word and wake the (possibly blocked) worker.
-    // Atomics.notify is allowed on the main thread (Atomics.wait is not).
     wake: function (reg) {
       var fi = (reg.ctrl >> 2) + wcOff.WC_FUTEX;
       Atomics.add(HEAP32, fi, 1);
@@ -103,12 +48,6 @@ mergeInto(LibraryManager.library, {
       wcRT.wake(reg);
     },
 
-    // Async VideoDecoder output callback. Reads the frame in its NATIVE format and
-    // writes 3-plane I420 into a private shared-heap buffer, then publishes it into
-    // the ring. We never request copyTo({format:'I420'}): Chrome rejects conversion
-    // from its native GPU formats, so we read native (I420/NV12/packed-RGB) and build
-    // I420 ourselves. All per-frame data is captured into locals BEFORE the first
-    // await -- during a flush burst the next callback runs before this copy resolves.
     onFrame: async function (reg, frame) {
       var myGen = reg.gen;
       var ptr = 0;
@@ -116,7 +55,6 @@ mergeInto(LibraryManager.library, {
         var fmt = frame.format;
         var isI420 = (fmt === 'I420' || fmt === 'I420A');
         var isNV12 = (fmt === 'NV12');
-        // RGB family -> [rOff, gOff, bOff] within each 4-byte packed pixel.
         var rgb = (fmt === 'RGBA' || fmt === 'RGBX') ? [0, 1, 2]
                 : (fmt === 'BGRA' || fmt === 'BGRX') ? [2, 1, 0]
                 : null;
@@ -134,19 +72,16 @@ mergeInto(LibraryManager.library, {
         if (vr) opts.rect = vr;
         var w = vr ? vr.width : frame.codedWidth;
         var h = vr ? vr.height : frame.codedHeight;
-        var ts = frame.timestamp; // microseconds
+        var ts = frame.timestamp;
         var mtx = 1, range = 0;
         if (frame.colorSpace) {
           mtx = wcRT.matrixCode(frame.colorSpace.matrix);
           range = frame.colorSpace.fullRange ? 1 : 0;
         }
 
-        // Y/U/V strides + offsets within the published buffer (filled per format).
         var sy, su, sv, oy, ou, ov, size;
 
         if (isI420) {
-          // Native planar: copy straight into the shared buffer and report the
-          // implementation's own layout (strides may be padded; alpha ignored).
           size = frame.allocationSize(opts);
           ptr = Module._malloc(size);
           if (!ptr) { frame.close(); return; }
@@ -161,8 +96,6 @@ mergeInto(LibraryManager.library, {
           su = layout[1].stride; ou = layout[1].offset;
           sv = layout[2].stride; ov = layout[2].offset;
         } else if (isNV12) {
-          // NV12: copy native (Y + interleaved CbCr) into a temp, then build a tight
-          // I420 in the shared buffer by deinterleaving the UV plane into U,V.
           var cw = (w + 1) >> 1, ch = (h + 1) >> 1;
           var nsize = frame.allocationSize(opts);
           var tmp = new Uint8Array(nsize);
@@ -181,7 +114,7 @@ mergeInto(LibraryManager.library, {
           ptr = Module._malloc(size);
           if (!ptr) return;
 
-          var dst = HEAPU8; // re-acquire post-await (heap may have grown)
+          var dst = HEAPU8;
           var yOff = nlayout[0].offset, yStride = nlayout[0].stride;
           var uvOff = nlayout[1].offset, uvStride = nlayout[1].stride;
           for (var y = 0; y < h; y++) {
@@ -198,10 +131,6 @@ mergeInto(LibraryManager.library, {
             }
           }
         } else {
-          // RGB family (Chrome's GPU H.264 emits BGRX here). Convert packed RGB ->
-          // full-range BT.601 I420: Y per pixel, U/V from 2x2-box-averaged RGB. We
-          // tag matrix=BT.601(0)/range=full(1) so Chameleon's inverse recovers the same
-          // RGB (chroma subsampling aside).
           var cw = (w + 1) >> 1, ch = (h + 1) >> 1;
           var nsize = frame.allocationSize(opts);
           var tmp = new Uint8Array(nsize);
@@ -219,9 +148,9 @@ mergeInto(LibraryManager.library, {
           size = w * h + 2 * cw * ch;
           ptr = Module._malloc(size);
           if (!ptr) return;
-          mtx = 0; range = 1; // produced as BT.601 full-range
+          mtx = 0; range = 1;
 
-          var dst = HEAPU8; // re-acquire post-await/malloc
+          var dst = HEAPU8;
           var pOff = rlayout[0].offset, pStride = rlayout[0].stride;
           var rO = rgb[0], gO = rgb[1], bO = rgb[2];
           for (var y = 0; y < h; y++) {
@@ -251,13 +180,9 @@ mergeInto(LibraryManager.library, {
           }
         }
 
-        // A reset()/destroy() may have happened during the await. If so this frame
-        // is stale: free our own buffer and drop it WITHOUT touching the control
-        // block (the worker may already have freed it).
         if (myGen !== reg.gen || reg.dead) { Module._free(ptr); return; }
 
         var ci = reg.ctrl >> 2;
-        // Ring full? (worker is RING_N frames behind.) Drop this frame.
         var readCount = Atomics.load(HEAP32, ci + wcOff.WC_READ);
         if (reg.writeCount - readCount >= wcOff.RING_N) {
           console.warn('[webcodecs] ring overflow; frame dropped');
@@ -296,12 +221,7 @@ mergeInto(LibraryManager.library, {
     }
   },
 
-  // ---- proxied entrypoints (run on the runtime MAIN thread) ------------------
 
-  // Create + configure a VideoDecoder. codecPtr -> UTF8 codec string built by
-  // the C++ side ("avc1.<hex>", "vp8", or "vp09.00.10.08"). descPtr/descLen ->
-  // optional codec description (the mp4 avcC box for H.264; absent for VPx).
-  // Returns an opaque handle (>=0) or -1 on failure (e.g. no WebCodecs).
   webcodecs_create__proxy: 'sync',
   webcodecs_create__deps: ['$wcRT', '$UTF8ToString'],
   webcodecs_create: function (ctrl, codecPtr, descPtr, descLen, width, height) {
@@ -344,7 +264,6 @@ mergeInto(LibraryManager.library, {
     return id;
   },
 
-  // Feed one AVCC sample. ts split into lo/hi 32-bit halves (microseconds).
   webcodecs_feed__proxy: 'sync',
   webcodecs_feed__deps: ['$wcRT'],
   webcodecs_feed: function (handle, dataPtr, dataLen, isKey, tsLo, tsHi) {
@@ -364,9 +283,6 @@ mergeInto(LibraryManager.library, {
     }
   },
 
-  // End-of-stream drain (maps to MediaDataDecoder::Drain). flush() emits every
-  // buffered frame (output callbacks run), then resolves; we wait for all those
-  // copies (reg.pending), bump WC_FLUSH and wake the blocked worker.
   webcodecs_flush__proxy: 'sync',
   webcodecs_flush__deps: ['$wcRT'],
   webcodecs_flush: function (handle) {
@@ -381,17 +297,15 @@ mergeInto(LibraryManager.library, {
     reg.decoder.flush()
       .then(function () { return reg.pending; })
       .then(done)
-      .catch(function () { done(); }); // reset() can reject a pending flush; still unblock
+      .catch(function () { done(); });
   },
 
-  // Seek/discard (maps to MediaDataDecoder::Flush). Runs while the worker is
-  // blocked in the sync proxy, so the ring can be torn down race-free.
   webcodecs_reset__proxy: 'sync',
   webcodecs_reset__deps: ['$wcRT'],
   webcodecs_reset: function (handle) {
     var reg = wcRT.decoders && wcRT.decoders.get(handle);
     if (!reg || reg.dead) return;
-    reg.gen++; // invalidate in-flight onFrame stragglers
+    reg.gen++;
     try { reg.decoder.reset(); } catch (_) {}
     var ci = reg.ctrl >> 2;
     var readCount = Atomics.load(HEAP32, ci + wcOff.WC_READ);
@@ -405,11 +319,9 @@ mergeInto(LibraryManager.library, {
     Atomics.store(HEAP32, ci + wcOff.WC_READ, 0);
     Atomics.store(HEAP32, ci + wcOff.WC_ERROR, 0);
     reg.pending = Promise.resolve();
-    try { reg.decoder.configure(reg.config); } catch (_) {} // reset() -> unconfigured
+    try { reg.decoder.configure(reg.config); } catch (_) {}
   },
 
-  // Tear down (maps to MediaDataDecoder::Shutdown). After this returns the C++
-  // side frees the control block; stragglers see reg.dead and never touch it.
   webcodecs_destroy__proxy: 'sync',
   webcodecs_destroy__deps: ['$wcRT'],
   webcodecs_destroy: function (handle) {
@@ -428,35 +340,22 @@ mergeInto(LibraryManager.library, {
     wcRT.decoders.delete(handle);
   },
 
-  // ===== AUDIO: route AAC decode to the host WebCodecs AudioDecoder ===========
-  //
-  // Mirrors the video path, but simpler: AudioData.copyTo() is SYNCHRONOUS (it
-  // returns undefined, not a Promise) and converts to the requested interleaved
-  // float32 ('f32') format in place. So onAudioData runs to completion inside the
-  // decoder's output callback -- there is no await, no straggler copy, and hence
-  // no `gen` counter. reset()/destroy() run on main while the worker is blocked
-  // inside the sync proxy call, so they never race the worker's ring access.
-  // Each ring slot carries one block of interleaved f32 PCM.
-  //
-  //   audio control block (int32 indices; see $wcaOff): same atomic header as the
-  //   video block (WC_WRITE..WC_FUTEX); ring is RING_N slots x SLOT_INTS ints.
   $wcaOff: {
     WC_WRITE: 0, WC_READ: 1, WC_FLUSH: 2, WC_ERROR: 3, WC_FUTEX: 4,
     WC_HDR: 5,
     RING_N: 64, SLOT_INTS: 7,
-    // ring-slot int32 fields:
-    AL_PTR: 0,    // shared-heap pointer to interleaved f32 PCM (malloc'd on main)
-    AL_BYTES: 1,  // buffer byte length
-    AL_FRAMES: 2, // frames per channel
-    AL_CH: 3,     // channel count
-    AL_RATE: 4,   // sample rate
-    AL_TSLO: 5,   // timestamp (microseconds) low 32 bits
-    AL_TSHI: 6    // timestamp high 32 bits
+    AL_PTR: 0,
+    AL_BYTES: 1,
+    AL_FRAMES: 2,
+    AL_CH: 3,
+    AL_RATE: 4,
+    AL_TSLO: 5,
+    AL_TSHI: 6
   },
 
   $wcaRT__deps: ['$wcaOff'],
   $wcaRT: {
-    decoders: null, // Map<handle, reg> (lazy)
+    decoders: null,
     nextId: 1,
     ctx: null,
     sink: null,
@@ -717,9 +616,6 @@ mergeInto(LibraryManager.library, {
       wcaRT.wake(reg);
     },
 
-    // Synchronous AudioDecoder output callback: copy interleaved f32 PCM into a
-    // private shared-heap buffer, publish a descriptor into the ring, bump
-    // WC_WRITE and wake the (possibly blocked) worker.
     onAudioData: function (reg, data) {
       var ptr = 0;
       try {
@@ -728,14 +624,12 @@ mergeInto(LibraryManager.library, {
         var frames = data.numberOfFrames;
         var channels = data.numberOfChannels;
         if (!frames || !channels) { data.close(); return; }
-        var bytes = frames * channels * 4; // interleaved float32
+        var bytes = frames * channels * 4;
         ptr = Module._malloc(bytes);
         if (!ptr) { data.close(); return; }
-        // Synchronous; converts to interleaved f32 regardless of the decoder's
-        // native sample format. planeIndex 0 is the only plane for interleaved.
         data.copyTo(HEAPU8.subarray(ptr, ptr + bytes),
                     { planeIndex: 0, format: 'f32' });
-        var ts = data.timestamp; // microseconds
+        var ts = data.timestamp;
         var rate = data.sampleRate;
         try {
           wcaRT.enqueueToHostAudio(reg, data, ptr, bytes);
@@ -777,11 +671,7 @@ mergeInto(LibraryManager.library, {
     }
   },
 
-  // ---- proxied audio entrypoints (run on the runtime MAIN thread) ------------
 
-  // Create + configure an AudioDecoder. codecPtr -> "mp4a.40.<AOT>"; descPtr/
-  // descLen -> the AudioSpecificConfig (mp4 esds), REQUIRED for raw (non-ADTS)
-  // AAC. rate/channels seed the config. Returns a handle (>=0) or -1 on failure.
   audiodecoder_create__proxy: 'sync',
   audiodecoder_create__deps: ['$wcaRT', '$UTF8ToString'],
   audiodecoder_create: function (ctrl, codecPtr, descPtr, descLen, rate, channels) {
@@ -821,7 +711,6 @@ mergeInto(LibraryManager.library, {
     return id;
   },
 
-  // Feed one raw AAC access unit. ts split into lo/hi 32-bit halves (microseconds).
   audiodecoder_feed__proxy: 'sync',
   audiodecoder_feed__deps: ['$wcaRT'],
   audiodecoder_feed: function (handle, dataPtr, dataLen, isKey, tsLo, tsHi) {
@@ -841,8 +730,6 @@ mergeInto(LibraryManager.library, {
     }
   },
 
-  // End-of-stream drain. flush() emits every buffered AudioData (sync output
-  // callbacks run), then resolves; we bump WC_FLUSH and wake the blocked worker.
   audiodecoder_flush__proxy: 'sync',
   audiodecoder_flush__deps: ['$wcaRT'],
   audiodecoder_flush: function (handle) {
@@ -857,8 +744,6 @@ mergeInto(LibraryManager.library, {
     reg.decoder.flush().then(done).catch(function () { done(); });
   },
 
-  // Seek/discard. Runs while the worker is blocked in the sync proxy, so the ring
-  // can be torn down race-free.
   audiodecoder_reset__proxy: 'sync',
   audiodecoder_reset__deps: ['$wcaRT'],
     audiodecoder_reset: function (handle) {
@@ -879,10 +764,9 @@ mergeInto(LibraryManager.library, {
     Atomics.store(HEAP32, ci + wcaOff.WC_WRITE, 0);
     Atomics.store(HEAP32, ci + wcaOff.WC_READ, 0);
     Atomics.store(HEAP32, ci + wcaOff.WC_ERROR, 0);
-    try { reg.decoder.configure(reg.config); } catch (_) {} // reset() -> unconfigured
+    try { reg.decoder.configure(reg.config); } catch (_) {}
   },
 
-  // Tear down. After this returns the C++ side frees the control block.
   audiodecoder_destroy__proxy: 'sync',
   audiodecoder_destroy__deps: ['$wcaRT'],
   audiodecoder_destroy: function (handle) {

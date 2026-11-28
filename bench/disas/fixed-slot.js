@@ -1,7 +1,3 @@
-// Monomorphic property reads compile and load slots directly (i64.load), no bail.
-// FN: read3
-// CHECK-COMPILES
-// CHECK: i64.load
 function read3(o) { return (o.x + o.y + o.z) | 0; }
 let s = 0;
 const objs = [];

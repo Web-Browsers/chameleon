@@ -1,4 +1,3 @@
-// Object + array literal allocation in a loop: inline nursery bump-alloc + GC.
 class Benchmark {
   setup() { this.n = 200000; }
   runIteration() {

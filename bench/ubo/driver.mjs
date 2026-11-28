@@ -1,22 +1,10 @@
-// Standalone benchmark of uBlock Origin's static network filtering COMPILE +
-// LOAD path -- the interpreted hot loop that pegs the chameleon-wasm engine for
-// ~60-90s on uBlock activation (see memory: chameleon-wasm-ublock-perf).
-//
-// This mirrors µb.compileFilters() (storage.js) for the compile phase and
-// snfe.fromCompiled()+freeze() (storage.js loadFilterLists) for the load phase.
-// Cosmetic/scriptlet filters are PARSED (the parser is shared, hot) but not
-// compiled (those engines are browser-API-bound and out of scope for a JIT bench).
-//
-// Built into ./build/ by build.sh; entry for both the ESM (node) and IIFE
-// (chameleon-wasm `js` shell) bundles.
 
-import './shim.mjs';   // must be first: sets globalThis.vAPI etc. before uBlock modules evaluate
+import './shim.mjs';
 import * as sfp from './ubo-src/js/static-filtering-parser.js';
 import snfe from './ubo-src/js/static-net-filtering.js';
 import { CompiledListReader, CompiledListWriter } from './ubo-src/js/static-filtering-io.js';
 import { LineIterator } from './ubo-src/js/text-utils.js';
 
-// --- compile one raw filter list to uBlock's compiled-list string format ----
 function compileList(rawText, opts = {}) {
     const env = opts.env || [];
     const writer = new CompiledListWriter();
@@ -39,7 +27,7 @@ function compileList(rawText, opts = {}) {
         parser.parse(line);
         if ( parser.isFilter() === false ) { other++; continue; }
         if ( parser.hasError() ) { other++; continue; }
-        if ( parser.isExtendedFilter() ) { ext++; continue; }   // parsed, not compiled
+        if ( parser.isExtendedFilter() ) { ext++; continue; }
         if ( parser.isNetworkFilter() === false ) { other++; continue; }
         compiler.compile(parser, writer);
         net++;
@@ -49,7 +37,6 @@ function compileList(rawText, opts = {}) {
     return { compiled: writer.toString(), net, ext, other };
 }
 
-// --- load compiled strings into the engine (builds the tries) + freeze -------
 function loadCompiled(compiledList) {
     snfe.reset();
     for ( const compiled of compiledList ) {
@@ -59,15 +46,12 @@ function loadCompiled(compiledList) {
     snfe.freeze();
 }
 
-// now() that works in node, the SpiderMonkey shell, and browsers.
 const now = (() => {
     if ( typeof performance === 'object' && performance.now ) { return () => performance.now(); }
     if ( typeof dateNow === 'function' ) { return () => dateNow(); }
     return () => Date.now();
 })();
 
-// One full cold-start cycle: compile every list, then load+freeze the engine.
-// Returns per-phase timings (ms) + counts. Set phases to subset for focus.
 export function runOnce(rawTexts, opts = {}) {
     const doLoad = opts.load !== false;
     const tc0 = now();
@@ -97,8 +81,6 @@ export function runOnce(rawTexts, opts = {}) {
     };
 }
 
-// Loop the cycle `iters` times. First run is the cold/warmup; the rest measure
-// steady-state (where the JIT has had a chance to lower hot functions).
 export function bench(rawTexts, iters = 5, opts = {}) {
     const runs = [];
     for ( let i = 0; i < iters; i++ ) {
