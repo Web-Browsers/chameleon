@@ -6,8 +6,8 @@ const canvas = document.getElementById('screen') as HTMLCanvasElement;
 
 function resizeCanvas() {
   const dpr = window.devicePixelRatio || 1;
-  canvas.width = Math.floor(window.innerWidth * dpr);
-  canvas.height = Math.floor(window.innerHeight * dpr);
+  canvas.width = Math.floor(Math.max(1920, window.innerWidth) * dpr);
+  canvas.height = Math.floor(Math.max(1080, window.innerHeight) * dpr);
 }
 resizeCanvas();
 window.addEventListener('resize', resizeCanvas);
